@@ -176,7 +176,11 @@ class Recipe:
         raise KeyError(f"No decision named {name!r}")
 
     def add_signal(self, kind: str, text) -> "Recipe":
-        self.signals.setdefault(kind, []).append(_yaml(text))
+        # Replaces a signal with the same name, so re-running a cell is safe.
+        signal = _yaml(text)
+        signals = self.signals.setdefault(kind, [])
+        signals[:] = [s for s in signals if s.get("name") != signal.get("name")]
+        signals.append(signal)
         return self
 
     def edit_signal(self, name: str, text) -> "Recipe":
@@ -188,6 +192,8 @@ class Recipe:
         decision.setdefault("algorithm", {"type": "static"})
         decision.setdefault("rules", {"operator": "AND", "conditions": []})
         decision["rules"].setdefault("operator", "AND")
+        # Replaces a decision with the same name, so re-running a cell is safe.
+        self.decisions = [d for d in self.decisions if d.get("name") != decision.get("name")]
         self.decisions.append(decision)
         return self
 
