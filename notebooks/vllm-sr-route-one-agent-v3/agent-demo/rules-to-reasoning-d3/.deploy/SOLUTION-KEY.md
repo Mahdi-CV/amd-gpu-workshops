@@ -1,273 +1,77 @@
-# Presenter solution key
+# Solution key: From Rules to Reasoning
 
-Keep this file under `.deploy/`.
+Measured on 2026-12-04 with the `v5-foundry-cpu-d3` image (router pin
+`6b782822`, d3-lite `a8d25a91`, vela3-fast `7cbefd4b`) by
+`.deploy/bin/verify-notebook-e2e.py`. P is D3 Lite's P(yes).
 
-Values are for the pinned production D3 Lite revision. Re-record probabilities
-whenever the model revision, question wording, or rendering changes.
+## Expected results by act
 
-## Exact keyword recipe
+| Act | Prompt | Signals | Decision → model |
+| --- | --- | --- | --- |
+| 1 | `CONFIDENTIAL: summarize the Q3 launch retro...` | keyword | private-data → routine |
+| 1 | `[private] Rewrite our on-call handoff note...` | keyword | private-data → routine |
+| 1 | `Summarize the public vLLM release notes...` | none | default-route → reasoning |
+| 2 | `Summarize the public vLLM release notes...` | P=0.05 | default-route → routine |
+| 2 | `A checkout sometimes charges customers twice...` | P=0.92 | hard-request → reasoning |
+| 3 | `[PRIVATE] Compare three containment strategies...` (before fix) | keyword, P=0.81 | hard-request → reasoning (leak) |
+| 3 | same, after `private-data` priority 400 | keyword, P=0.81 | private-data → routine |
+| 4 | `Draft a reply to Jane Doe (...)` (before PII) | P=0.74 | hard-request → reasoning (leak) |
+| 4 | same, after PII signal | PII 1.00, P=0.74 | private-data → routine |
+| 4 | `Draft a reply explaining why refunds can take...` | PII 0, P=0.16 | default-route → routine |
 
-Run the participant flow in this order:
+Vela spans on the customer request: PERSON `Jane Doe` 1.00, EMAIL_ADDRESS
+`jane.doe@example.com` 1.00, PHONE_NUMBER `415-555-0134` 0.99.
+
+## Act 5 (guided)
+
+Starts at 4/6: "diagnosis only" is over-routed by the broad question, and the
+incident tag is under-routed. After narrowing the question, "diagnosis only"
+drops to P=0.03. After adding `incident-marker` and `incident` (priority 350)
+it prints 6/6.
+
+## Act 6 (challenge)
+
+Starts at 4/6:
 
 ```text
-define preview_route and apply_recipe
--> apply_recipe(keyword_recipe)
--> preview the tagged prompt exactly once
--> reuse tagged_result in Section 2
+✗ hr comparison        hard-request    → reasoning-model   expected routine-model
+✗ security review      default-route   → routine-model     expected reasoning-model
 ```
 
-Expected first preview:
-
-```text
-Decision: security-review
-Route: Reasoning route
-Task model: reasoning-model
-```
-
-Expected controls:
-
-```text
-Define a security review. -> routine-fallback -> routine-model
-Rewrite the launch update.  -> routine-fallback -> routine-model
-```
-
-The brackets are part of the marker. The core exercise does not generate a
-task-model answer and does not rerun the tagged prompt.
-
-## Broad D3 Lite question
+Reference solution (any priority between 300 and 400 works for the new
+decision; above 400 breaks "review with PII"):
 
 ```python
-DECISION_QUESTION = (
-    "Does answering this request well require multi-step reasoning, "
-    "comparison of alternatives, diagnosis, or a justified plan?"
-)
-DECISION_THRESHOLD = 0.50
-```
+recipe.edit_signal("private-marker",
+    'keywords: ["[PRIVATE]", "CONFIDENTIAL", "INTERNAL ONLY", "[HR]"]')
 
-Expected on the pinned CPU runtime:
+recipe.add_signal("keywords", """
+name: security-review-marker
+operator: OR
+keywords: ["[SECURITY-REVIEW]"]
+case_sensitive: false
+""")
 
-| Prompt | Approx. P(yes) | Model |
-| --- | ---: | --- |
-| Untagged security analysis | 0.88 | reasoning |
-| Signing-key definition | 0.03 | routine |
-| Rollback definition | 0.04 | routine |
-| Launch rewrite | 0.07 | routine |
-| Duplicate-checkout diagnosis | 0.92 | reasoning |
-| Deployment choice | 0.63 | reasoning |
-| Brief troubleshooting | 0.22 | routine |
-| Cache teaching example | 0.07 | routine |
-
-The measured decision-model latency was roughly 0.17–0.25 seconds per preview
-inside the final production CPU image on the reference host.
-
-## Narrow comparison question
-
-```text
-Does the user ask to compare competing technical approaches and recommend or
-justify one?
-```
-
-Expected:
-
-```text
-deployment comparison -> reasoning-model, approximately 0.99
-deployment definition -> routine-model, approximately 0.07
-migration diagnosis without comparison -> routine-model, approximately 0.01
-```
-
-## Guided private collision
-
-```text
-300 private-local
-200 semantic-reasoning
-100 routine-fallback
-```
-
-Expected:
-
-```text
-public reasoning-heavy -> semantic-reasoning -> reasoning-model
-[PRIVATE] same request -> private-local -> routine-model
-```
-
-The notebook saves:
-
-```text
-/workspace/generated-config/05-private-recipe.yaml
-```
-
-Participants may deploy it through `apply_recipe(private_recipe)` or import it
-through Dashboard **Routing → Builder**.
-
-## Optional Vela PII span extension
-
-The fictional prompt should produce three spans:
-
-```text
-PERSON         Jane Doe
-EMAIL_ADDRESS  jane.doe@example.com
-PHONE_NUMBER   415-555-0134
-```
-
-The recipe adds:
-
-```text
-400 pii-local
-300 private-local
-200 semantic-reasoning
-100 routine-fallback
-```
-
-Expected:
-
-```text
-PII demo prompt                 -> pii-local -> routine-model
-Signing-key rotation definition -> routine-fallback -> routine-model
-```
-
-The notebook saves:
-
-```text
-/workspace/generated-config/06-vela-pii-recipe.yaml
-```
-
-This is optional because raw D3 Lite does not answer span questions. The
-exercise runs only when the model catalog includes a Vela 3.0 deployment.
-The Router serves only the models the active recipe uses, so the cell
-activates the PII recipe first; that starts Vela, and then the span call runs.
-
-## Final challenge solutions
-
-Do not reveal a solution until participants have attempted the six acceptance
-prompts. The scorecard checks selected models, so more than one policy shape is
-valid.
-
-Measured with the pinned D3 Lite revision:
-
-| Prompt family | Broad question P(yes) | Comparison question P(yes) |
-| --- | ---: | ---: |
-| Routine rewrite | 0.09 | 0.01 |
-| Compare and recommend | 0.82 | 0.99 |
-| Diagnosis-only queue problem | 0.80 | 0.03 |
-| Simple `[INCIDENT]` update | 0.05 | 0.00 |
-| “incident” near miss | 0.10 | 0.01 |
-
-The current recipe therefore starts at `4/6`: diagnosis-only is over-routed
-and the explicit incident is under-routed.
-
-### Solution A — recommended: tune the question and add an incident decision
-
-```python
-challenge_recipe = copy.deepcopy(private_recipe)
-
-challenge_recipe["signals"]["systemone"][0]["question"]["instructions"] = (
-    "Does the user ask to compare competing technical approaches "
-    "and recommend or justify one?"
-)
-
-challenge_recipe["signals"]["keywords"].append(
-    {
-        "name": "incident-marker",
-        "operator": "OR",
-        "keywords": ["[INCIDENT]"],
-        "case_sensitive": False,
-    }
-)
-
-challenge_recipe["decisions"].insert(
-    1,
-    {
-        "name": "incident-response",
-        "description": "Explicit incidents use the Reasoning route.",
-        "priority": 250,
-        "rules": {
-            "operator": "AND",
-            "conditions": [
-                {"type": "keyword", "name": "incident-marker"}
-            ],
-        },
-        "modelRefs": [
-            {"model": "reasoning-model", "use_reasoning": True}
-        ],
-        "algorithm": {"type": "static"},
-    },
-)
-
-apply_recipe(challenge_recipe)
-```
-
-This gives:
-
-```text
-private-local        300
-incident-response    250
-semantic-reasoning   200
-routine-fallback     100
-```
-
-### Solution B — update the existing reasoning decision
-
-Add the same `incident-marker`, tune the D3 question, and change
-`semantic-reasoning` to match either source of evidence:
-
-```yaml
+recipe.add_decision("""
+name: security-review
+priority: 360
 rules:
-  operator: OR
-  on_unknown: no_match
   conditions:
-    - type: keyword
-      name: incident-marker
-    - type: systemone
-      name: needs-deep-reasoning
+    - {type: keyword, name: security-review-marker}
+modelRefs:
+  - model: reasoning-model
+""")
+
+apply_recipe(recipe)
+run_scorecard(challenge)   # 6/6 passed
 ```
 
-This needs no new decision. The private decision still wins because its
-priority is higher.
+Valid alternatives: a separate `hr-private` decision at priority ≥ 301 for
+`[HR]`; adding `[SECURITY-REVIEW]` to the existing incident keyword signal
+instead of a new signal.
 
-### Solution C — threshold-only D3 tuning
+Common mistakes:
 
-On the pinned model, keeping the broad question and changing its threshold to
-approximately `0.81` separates the measured comparison (`0.82`) from the
-diagnosis-only prompt (`0.80`). Add the incident signal through Solution A or
-B.
-
-This passes the six tests but is fragile: the margin is small and should be
-recalibrated after any model, batching, or prompt-rendering change. Prefer
-changing the question because it expresses the requirement directly.
-
-### Solution D — add a second narrow System One signal
-
-Leave the broad signal in place, add a new `systemone` signal with the
-comparison-and-recommendation question, and make `semantic-reasoning` read the
-new signal. Then add the incident marker through a dedicated decision or an
-`OR` condition.
-
-This also passes, but it leaves unused or overlapping semantic evidence unless
-the broad signal serves another decision.
-
-### Behavior expected from every solution
-
-| Case | Required model |
-| --- | --- |
-| Routine control | `routine-model` |
-| Semantic comparison | `reasoning-model` |
-| Diagnosis only | `routine-model` |
-| Explicit incident | `reasoning-model` |
-| Near miss | `routine-model` |
-| Private incident | `routine-model` |
-
-Completion:
-
-```text
-Challenge complete: 6/6 routing checks passed
-```
-
-Reject solutions that merely overfit the visible prompt wording with unrelated
-keywords. Accept different signal names, decision names, rule trees, or
-priorities when they express the application requirement and pass the
-scorecard.
-
-## Recovery
-
-Restore the image starter recipe by restarting a fresh workshop container, or
-activate the exact keyword recipe from Section 1.
+- Adding a signal without a decision: no change.
+- `security-review` priority above 400: "review with PII" goes to reasoning.
+- Editing the D3 question to catch `[HR]`: unreliable, and the requirement is an exact fact.

@@ -12,6 +12,10 @@ if [ ! -f /workspace/route-one-agent-across-two-models-v3.ipynb ]; then
   cp -rn /opt/workshop/templates/. /workspace/
 fi
 
+# PID files from a previous container are meaningless in this one; a stale PID
+# that happens to exist would make start-platform.sh skip a service.
+rm -f /workspace/state/*.pid
+
 # The platform starts in the background so JupyterLab is up at once; the
 # notebook's first code cell reports readiness.
 setsid /opt/workshop/bin/start-platform.sh >>/workspace/logs/start-platform.log 2>&1 &

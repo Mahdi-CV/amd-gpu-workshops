@@ -17,18 +17,21 @@ rules-to-reasoning-with-vllm-sr-local-gpu.ipynb
   Hosted AMD GPU environment with locally served task models
 ```
 
-The participant starts with exact keyword routing, sees why it cannot
-understand meaning, then introduces System One and Decision 3.0 D3 Lite.
+Story: keyword rule, then meaning with D3 Lite, then priority, then PII with
+Vela, then guided tuning (4/6 to 6/6), then a similar challenge.
 
-Participant-facing operations are limited to:
+Participant cells contain only recipes and prompts. The helpers live in
+`../../workshop_lab.py`:
 
 ```python
-preview_route(prompt)
+check_environment()
+recipe = Recipe(yaml)          # add_signal / edit_signal / add_decision / edit_decision
 apply_recipe(recipe)
+preview_route(prompt)
+show_pii_spans(prompt)
+run_scorecard(cases)
+export_router(cases)
 ```
-
-There is no participant-facing helper class or generated full-configuration
-sequence.
 
 Deployment documentation:
 
@@ -64,7 +67,6 @@ WORKSHOP_E2E_CONFIRM_MUTATION=1 \
 Expected:
 
 ```text
-PASS challenge baseline -> 4/6
-PASS final challenge -> 6/6
 PASS baseline restored
+PASS all 14 checks; executed notebook in /workspace/state/acceptance
 ```

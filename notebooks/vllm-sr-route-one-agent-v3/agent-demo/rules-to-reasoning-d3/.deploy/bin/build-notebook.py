@@ -1,5 +1,18 @@
 #!/usr/bin/env python3
-"""Build the participant notebook from small, reviewable cells."""
+"""Build the participant notebook from small, reviewable cells.
+
+Story: one engineering assistant, two models, five routing problems.
+
+  1. Private keywords must stay on the in-house model      keyword signal
+  2. Easy requests should not use the large model          decision model (D3 Lite)
+  3. A private request that is also hard leaks             priority
+  4. Users forget the tag                                  PII signal (Vela)
+  5. Evaluation finds two misroutes                        guided tuning
+  6. Your turn                                             challenge
+
+All HTTP plumbing lives in workshop_lab.py so participant cells show only
+recipes and prompts.
+"""
 
 from pathlib import Path
 
@@ -19,1976 +32,594 @@ def code(source: str):
     return nbf.v4.new_code_cell(source.strip())
 
 
+DIAGRAM = r"""
+<div style="max-width:900px;margin:12px auto">
+<svg viewBox="0 0 940 400" role="img" aria-label="The application sends every request to vllm-sr/auto. The Router uses keyword rules and two small CPU models, D3 Lite and Vela, to pick routine-model or reasoning-model." style="width:100%;height:auto;font-family:Inter,Segoe UI,Arial,sans-serif">
+  <defs>
+    <marker id="arrow" markerWidth="10" markerHeight="10" refX="8" refY="5" orient="auto">
+      <path d="M0,0 L10,5 L0,10 z" fill="#697386"/>
+    </marker>
+  </defs>
+  <rect x="28" y="160" width="180" height="90" rx="16" fill="#f8fafc" stroke="#64748b" stroke-width="2"/>
+  <text x="118" y="196" text-anchor="middle" font-size="20" font-weight="700" fill="#172033">Your app</text>
+  <text x="118" y="224" text-anchor="middle" font-size="15" fill="#526072">model: vllm-sr/auto</text>
+
+  <rect x="320" y="140" width="260" height="130" rx="18" fill="#fff7f7" stroke="#e34d59" stroke-width="3"/>
+  <text x="450" y="182" text-anchor="middle" font-size="22" font-weight="800" fill="#8d2230">vLLM Semantic Router</text>
+  <text x="450" y="214" text-anchor="middle" font-size="16" fill="#5c3340">signals → decisions → model</text>
+  <text x="450" y="242" text-anchor="middle" font-size="15" fill="#6b4a53">highest priority match wins</text>
+
+  <rect x="330" y="16" width="240" height="84" rx="16" fill="#fffaf0" stroke="#d39b21" stroke-width="2"/>
+  <text x="450" y="50" text-anchor="middle" font-size="19" font-weight="700" fill="#76530c">D3 Lite + Vela</text>
+  <text x="450" y="76" text-anchor="middle" font-size="14" fill="#695a35">small decision models on CPU</text>
+
+  <rect x="688" y="64" width="230" height="112" rx="18" fill="#eff8ff" stroke="#2879bd" stroke-width="3"/>
+  <text x="803" y="102" text-anchor="middle" font-size="20" font-weight="800" fill="#155b91">routine-model</text>
+  <text x="803" y="130" text-anchor="middle" font-size="14" fill="#4b6477">in-house, cleared for</text>
+  <text x="803" y="150" text-anchor="middle" font-size="14" fill="#4b6477">private data</text>
+
+  <rect x="688" y="234" width="230" height="112" rx="18" fill="#f6f0ff" stroke="#7749bd" stroke-width="3"/>
+  <text x="803" y="272" text-anchor="middle" font-size="20" font-weight="800" fill="#583094">reasoning-model</text>
+  <text x="803" y="300" text-anchor="middle" font-size="14" fill="#66597b">larger model for</text>
+  <text x="803" y="320" text-anchor="middle" font-size="14" fill="#66597b">hard problems</text>
+
+  <line x1="208" y1="205" x2="312" y2="205" stroke="#697386" stroke-width="3" marker-end="url(#arrow)"/>
+  <line x1="450" y1="100" x2="450" y2="132" stroke="#d39b21" stroke-width="3" marker-end="url(#arrow)"/>
+  <path d="M580 180 C628 180, 635 120, 680 120" fill="none" stroke="#2879bd" stroke-width="3" marker-end="url(#arrow)"/>
+  <path d="M580 232 C628 232, 635 290, 680 290" fill="none" stroke="#7749bd" stroke-width="3" marker-end="url(#arrow)"/>
+</svg>
+</div>
+"""
+
+
 cells = [
+    # ------------------------------------------------------------------ intro
     md(
         r"""
 <div style="background:linear-gradient(125deg,#080b12 0%,#151b2c 58%,#4b102d 100%);border:1px solid #343b52;border-radius:18px;padding:30px 34px;color:#fff">
   <div style="font-size:13px;font-weight:700;letter-spacing:.16em;color:#ff7478">AMD × vLLM SEMANTIC ROUTER</div>
   <div style="font-size:38px;line-height:1.15;font-weight:800;margin-top:10px">From Rules to Reasoning</div>
-  <div style="font-size:18px;color:#d7dbea;margin-top:8px">Build an intelligent model router, starting with one exact rule and progressing to Decision 3.0 D3 Lite.</div>
+  <div style="font-size:18px;color:#d7dbea;margin-top:8px">Route one app across two models, from a keyword rule to small decision models.</div>
 </div>
 
-# Why build a model router?
+## The situation
 
-You are building the routing policy for an engineering assistant used during
-software launches. It has two task-model routes:
+Your team runs an engineering assistant with two models:
 
-| Route | Azure Foundry deployment | Logical Router name | Best for |
-| --- | --- | --- | --- |
-| **Routine route** | `FW-Qwen3.8-27B` | `routine-model` | Definitions, rewriting, formatting, and direct answers |
-| **Reasoning route** | `FW-GLM-5.3-Flash` | `reasoning-model` | Diagnosis, comparison, architecture, and justified plans |
-
-The application should not contain model-selection logic. It always requests:
-
-```text
-vllm-sr/auto
-```
-
-The Router observes each request, applies policy, selects a route, and records
-why that route won.
-"""
-    ),
-    md(
-        r"""
-## What you will build
-
-The workshop grows one policy in a deliberate order:
-
-```text
-EXACT MARKER
-→ SEE ITS LIMIT
-→ ROUTE BY MEANING WITH D3 LITE
-→ COMBINE RULES WITH PRIORITY
-→ LAUNCH CONTROL
-→ EXPORT YOUR ROUTER
-```
-
-By the end, you will be able to:
-
-1. preview how an ordinary prompt will route through the Router;
-2. explain signal → decision → route → task model;
-3. create an exact application rule;
-4. ask D3 Lite a semantic routing question through System One;
-5. test and tune the decision boundary;
-6. resolve overlapping rules with priority; and
-7. export the policy as a runnable Router starter.
-"""
-    ),
-    md(
-        r"""
-## The system we are building
-
-<div style="max-width:940px;margin:18px auto;padding:8px">
-<svg viewBox="0 0 940 430" role="img" aria-label="Application sends one model name to vLLM Semantic Router. D3 Lite supplies routing evidence. The Router selects either the Routine route and routine-model or the Reasoning route and reasoning-model." style="width:100%;height:auto;font-family:Inter,Segoe UI,Arial,sans-serif">
-  <defs>
-    <marker id="arrow" markerWidth="10" markerHeight="10" refX="8" refY="5" orient="auto">
-      <path d="M0,0 L10,5 L0,10 z" fill="#697386"/>
-    </marker>
-    <filter id="shadow" x="-10%" y="-20%" width="120%" height="140%">
-      <feDropShadow dx="0" dy="3" stdDeviation="4" flood-opacity=".13"/>
-    </filter>
-  </defs>
-
-  <rect x="28" y="168" width="180" height="94" rx="16" fill="#f8fafc" stroke="#64748b" stroke-width="2" filter="url(#shadow)"/>
-  <text x="118" y="204" text-anchor="middle" font-size="20" font-weight="700" fill="#172033">Your application</text>
-  <text x="118" y="232" text-anchor="middle" font-size="15" fill="#526072">model: vllm-sr/auto</text>
-
-  <rect x="320" y="142" width="260" height="146" rx="18" fill="#fff7f7" stroke="#e34d59" stroke-width="3" filter="url(#shadow)"/>
-  <text x="450" y="184" text-anchor="middle" font-size="22" font-weight="800" fill="#8d2230">vLLM Semantic Router</text>
-  <text x="450" y="220" text-anchor="middle" font-size="16" fill="#5c3340">signals + decisions + priority</text>
-  <text x="450" y="251" text-anchor="middle" font-size="15" fill="#6b4a53">selects one task-model route</text>
-
-  <rect x="346" y="20" width="208" height="82" rx="16" fill="#fffaf0" stroke="#d39b21" stroke-width="2" filter="url(#shadow)"/>
-  <text x="450" y="53" text-anchor="middle" font-size="20" font-weight="700" fill="#76530c">D3 Lite</text>
-  <text x="450" y="78" text-anchor="middle" font-size="14" fill="#695a35">local CPU decision model</text>
-
-  <rect x="688" y="72" width="220" height="118" rx="18" fill="#eff8ff" stroke="#2879bd" stroke-width="3" filter="url(#shadow)"/>
-  <text x="798" y="108" text-anchor="middle" font-size="20" font-weight="800" fill="#155b91">Routine route</text>
-  <text x="798" y="140" text-anchor="middle" font-size="17" font-weight="700" fill="#244b68">routine-model</text>
-  <text x="798" y="165" text-anchor="middle" font-size="14" fill="#4b6477">Azure Foundry deployment</text>
-
-  <rect x="688" y="242" width="220" height="118" rx="18" fill="#f6f0ff" stroke="#7749bd" stroke-width="3" filter="url(#shadow)"/>
-  <text x="798" y="278" text-anchor="middle" font-size="20" font-weight="800" fill="#583094">Reasoning route</text>
-  <text x="798" y="310" text-anchor="middle" font-size="17" font-weight="700" fill="#493967">reasoning-model</text>
-  <text x="798" y="335" text-anchor="middle" font-size="14" fill="#66597b">Azure Foundry deployment</text>
-
-  <line x1="208" y1="215" x2="312" y2="215" stroke="#697386" stroke-width="3" marker-end="url(#arrow)"/>
-  <line x1="450" y1="102" x2="450" y2="134" stroke="#d39b21" stroke-width="3" marker-end="url(#arrow)"/>
-  <path d="M580 183 C628 183, 635 131, 680 131" fill="none" stroke="#2879bd" stroke-width="3" marker-end="url(#arrow)"/>
-  <path d="M580 247 C628 247, 635 301, 680 301" fill="none" stroke="#7749bd" stroke-width="3" marker-end="url(#arrow)"/>
-
-  <text x="259" y="202" text-anchor="middle" font-size="13" fill="#526072">one endpoint</text>
-  <text x="613" y="153" text-anchor="middle" font-size="13" fill="#2879bd">routine</text>
-  <text x="616" y="282" text-anchor="middle" font-size="13" fill="#7749bd">reasoning</text>
-</svg>
-</div>
-
-There are two different model jobs:
-
-| Model role | Job |
-| --- | --- |
-| **Decision model** | Answers small routing questions before generation |
-| **Task model** | Produces the user-facing answer |
-
-This workshop uses Decision 3.0 **`d3-lite`** as the decision model.
-
-### Read the model cards
-
-- [Decision 3.0 D3 Lite on Hugging Face](https://huggingface.co/vllm-sr/d3-lite)
-- [Vela 3.0 `vela3-fast` on Hugging Face](https://huggingface.co/vllm-sr/vela3-fast)
-
-D3 Lite drives the core routing exercises. An optional extension after
-Section 6 uses `vela3-fast` because Vela can locate exact text spans.
-"""
-    ),
-    md(
-        r"""
-## 0. Connect to the models on Azure Foundry
-
-The two task models are already deployed on Azure Foundry:
-
-| Route | Azure Foundry model | Local OpenAI-compatible relay |
+| Model | What it is | Use it for |
 | --- | --- | --- |
-| Routine route | `FW-Qwen3.8-27B` | `http://127.0.0.1:8002` |
-| Reasoning route | `FW-GLM-5.3-Flash` | `http://127.0.0.1:8001` |
+| `routine-model` | in-house deployment, cleared for private data | Private data, quick answers |
+| `reasoning-model` | larger model | Diagnosis, comparisons, plans |
 
-The lab VM receives `FOUNDRY_ENDPOINT` and `FOUNDRY_API_KEY` from the Microsoft
-lab environment. A small relay translates the local OpenAI-compatible requests
-into Foundry requests.
+The app always asks for one model name, `vllm-sr/auto`. The router decides
+which model answers. You will build that routing policy one problem at a time.
+"""
+        + DIAGRAM
+    ),
+    md(
+        r"""
+## Setup
 
-```text
-Router → local relay → Azure Foundry deployment
-```
-
-You do **not** download, launch, or serve either task model in this workshop.
-
-D3 Lite is different: it is the small local CPU decision model used only for
-routing judgments. It does not write the user-facing answer. The image also
-contains `vela3-fast`; the core path does not need it, but the optional PII
-extension uses its span-extraction capability.
-
-### Verify the preconfigured environment
-
-The Foundry relay, Router, D3 Lite, Dashboard, and JupyterLab start with the
-workshop container. Run the next cell to verify their connections.
+The router, both models, the Dashboard and two small CPU models (D3 Lite and
+Vela) are already running. Run the check, which also resets the router to the
+starting point: every request goes to `reasoning-model`. Lines with ✓ are
+ready; if a model shows ✗, wait a minute and run the cell again.
 """
     ),
     code(
         r"""
-import copy
-import json
-import os
-import time
-from pathlib import Path
-from pprint import pprint
+from workshop_lab import *
 
-import requests
-import yaml
-from IPython.display import HTML, display
+check_environment()
+start_fresh()
+"""
+    ),
+    # ------------------------------------------------------------------ act 1
+    md(
+        r"""
+## 1. Keep private requests in-house
 
-ROUTER_API = os.getenv("ROUTER_API", "http://127.0.0.1:8898")
-MANAGEMENT_API = os.getenv("ROUTER_MANAGEMENT_API", "http://127.0.0.1:8080")
-DASHBOARD_URL = os.getenv("DASHBOARD_BROWSER_URL", "http://localhost:9000")
-ROUTINE_ENDPOINT = os.getenv("ROUTINE_ENDPOINT", "http://127.0.0.1:8002")
-REASONING_ENDPOINT = os.getenv("REASONING_ENDPOINT", "http://127.0.0.1:8001")
-ROUTINE_FOUNDRY_MODEL = os.getenv(
-    "ROUTINE_PROVIDER_MODEL",
-    "FW-Qwen3.8-27B",
-)
-REASONING_FOUNDRY_MODEL = os.getenv(
-    "REASONING_PROVIDER_MODEL",
-    "FW-GLM-5.3-Flash",
-)
-ROUTED_MODEL = "vllm-sr/auto"
+Today every request goes to `reasoning-model`. New rule from security:
+**requests tagged `[PRIVATE]`, `CONFIDENTIAL` or `INTERNAL ONLY` must use `routine-model`.**
 
-services = {
-    "Routine Foundry connection": f"{ROUTINE_ENDPOINT}/v1/models",
-    "Reasoning Foundry connection": f"{REASONING_ENDPOINT}/v1/models",
-    "Semantic Router": f"{ROUTER_API}/v1/models",
-    "Router management API": f"{MANAGEMENT_API}/health",
-    "Dashboard": "http://127.0.0.1:9000",
-}
+A router policy is a **recipe**: **signals** are facts the router observes,
+**decisions** pick a model when signals match. Build this one in the Dashboard:
 
-service_status = {}
-for name, url in services.items():
-    try:
-        response = requests.get(url, timeout=5)
-        service_status[name] = response.ok
-        marker = "✓" if response.ok else "✗"
-        print(f"{marker} {name}")
-    except requests.RequestException as exc:
-        service_status[name] = False
-        print(f"✗ {name}: {type(exc).__name__}")
+1. **Routing → Signals → New signal → Keywords.** Name `private-marker`,
+   operator `OR`, keywords `[PRIVATE]`, `CONFIDENTIAL`, `INTERNAL ONLY`
+   (Enter after each). **Create signal.**
+2. **Routing → Decisions → New decision.** Name `private-data`, priority `200`.
+   - **Rules → Add condition:** type `Keywords`, name `private-marker`.
+   - **Models → Add candidate model**, then choose `routine-model`.
+   - **Create decision.**
+3. **Routing → Topology.** Type a prompt in the test bar and press **Run**:
+   `CONFIDENTIAL: summarize the Q3 launch retro notes`, then one without a tag.
 
-# The decision model runs inside the Router, so ask the Router whether the
-# configured one is loaded.
-decision_deployment = "d3-lite"
-try:
-    decision_deployment = (
-        requests.get(f"{MANAGEMENT_API}/api/v1/config", timeout=10)
-        .json()
-        .get("global", {})
-        .get("model_catalog", {})
-        .get("system", {})
-        .get("decision_model", {})
-        .get("deployment")
-        or decision_deployment
-    )
-    deployments = requests.get(
-        f"{MANAGEMENT_API}/api/v1/diagnostics/models/systemone",
-        timeout=10,
-    ).json().get("deployments", [])
-    decision_ready = any(
-        item.get("id") == decision_deployment and item.get("ready")
-        for item in deployments
-    )
-except requests.RequestException:
-    decision_ready = False
-service_status["Decision model"] = decision_ready
-print(f"{'✓' if decision_ready else '✗'} Decision model ({decision_deployment})")
-
-print()
-print("Configured task-model connections:")
-for route, endpoint, expected_model in (
-    ("Routine route", ROUTINE_ENDPOINT, ROUTINE_FOUNDRY_MODEL),
-    ("Reasoning route", REASONING_ENDPOINT, REASONING_FOUNDRY_MODEL),
-):
-    try:
-        response = requests.get(f"{endpoint}/v1/models", timeout=10)
-        response.raise_for_status()
-        discovered = [
-            item["id"]
-            for item in response.json().get("data", [])
-        ]
-        print(f"  {route}: {expected_model}")
-        print(f"    relay: {endpoint}")
-        print(f"    reported models: {discovered}")
-    except requests.RequestException as exc:
-        print(f"  {route}: unavailable ({type(exc).__name__})")
-
-display(
-    HTML(
-        f'<a href="{DASHBOARD_URL}" target="_blank" rel="noopener" '
-        'style="display:inline-block;margin-top:10px;padding:9px 14px;'
-        'border:1px solid #888;border-radius:7px;text-decoration:none">'
-        "Open vLLM-SR Dashboard</a>"
-    )
-)
-print("Dashboard login:", os.getenv("DASHBOARD_ADMIN_EMAIL", "admin@workshop.local"))
-print("Dashboard password:", os.getenv("DASHBOARD_ADMIN_PASSWORD", "workshop2026"))
+If Decisions shows *No models* for `private-data`, open it, choose the model
+and select **Save and apply**.
 """
     ),
     md(
         r"""
-### Environment checkpoint
-
-Continue when all six service lines begin with `✓` and both Foundry relay
-connections report their expected model.
-
-The application-facing model is:
-
-```text
-vllm-sr/auto
-```
-
-### If a connection is missing
-
-Do not start a task-model server. The task models remain on Azure Foundry.
-
-Open a Jupyter terminal and run:
-
-```bash
-/opt/workshop/bin/start-platform.sh
-```
-
-Then inspect the startup log:
-
-```bash
-tail -n 100 /workspace/logs/start-platform.log
-```
-
-For an individual service:
-
-```bash
-tail -n 100 /workspace/logs/router.log
-tail -n 100 /workspace/logs/d3-lite.log
-tail -n 100 /workspace/logs/foundry-relay.log
-tail -n 100 /workspace/logs/dashboard.log
-```
-
-If a Foundry relay is missing, confirm that the lab instructions supplied
-`FOUNDRY_ENDPOINT` and `FOUNDRY_API_KEY`, then rerun
-`/opt/workshop/bin/start-platform.sh`.
-
-Rerun the environment-check cell after the missing connection becomes ready.
-"""
-    ),
-    md(
-        r"""
-## Section 1 — Route an explicit request
-
-Start with a requirement that needs no model judgment:
-
-> A request marked `[SECURITY-REVIEW]` must use the reasoning route.
-
-<div style="border:2px solid #7749bd;border-radius:12px;padding:15px 18px;margin:16px 0;background:#f8f4ff">
-  <div style="font-size:12px;font-weight:800;letter-spacing:.12em;color:#583094">PROMPT</div>
-  <div style="font-size:17px;font-weight:700;margin-top:6px;color:#24153b">[SECURITY-REVIEW] Our API rotates signing keys every 30 days. During rollout, services accept both the old and new key for 24 hours, and the old key is disabled manually. Review the design and recommend two mitigations.</div>
-</div>
-
-The application already supplied the fact. Exact matching is the clearest
-policy:
-
-```text
-[SECURITY-REVIEW] present
-→ keyword signal matches
-→ security-review decision
-→ Reasoning route
-
-otherwise
-→ routine-fallback decision
-→ Routine route
-```
-"""
-    ),
-    md(
-        r"""
-### Run the first prompt
-
-The starter recipe is now active. Use the workshop helper to inspect the route
-without generating a long task-model answer:
+Skipped the Dashboard? This cell builds the same recipe. After the Dashboard
+steps it changes nothing.
 """
     ),
     code(
         r"""
-tagged_security_request = (
-    "[SECURITY-REVIEW] Our API rotates signing keys every 30 days. "
-    "During rollout, services accept both the old and new key for "
-    "24 hours, and the old key is disabled manually. Review the "
-    "design and recommend two mitigations."
-)
-
-tagged_result = preview_route(tagged_security_request)
-"""
-    ),
-    md(
-        r"""
-`preview_route` asks the Router which policy path would win and shows the
-evidence. It also sends the prompt through the Router once, with a very short
-answer, so every request appears in **Dashboard → Insights**. That keeps this
-section focused on routing evidence rather than the quality or length of a
-generated answer.
-
-Insights shows the requests sent since the last recipe change: applying a
-recipe reloads the Router and starts a new list.
-
-The application-facing model name remains `vllm-sr/auto`. A real application
-uses the standard chat-completions endpoint shown in the final appendix.
-
-### The minimal working vLLM-SR flow
-
-This first preview contains the smallest useful Router:
-
-```text
-PROMPT
-→ SIGNAL observes a fact
-→ DECISION says what to do when that fact is true
-→ ROUTE selects the task model
-```
-
-<div style="border:2px solid #e34d59;border-radius:12px;padding:15px 18px;margin:16px 0;background:#fff6f6">
-  <div style="font-size:15px;font-weight:800;color:#8d2230">The two essential policy parts</div>
-  <div style="margin-top:8px"><b>Signal:</b> observes a fact about the request.</div>
-  <div style="margin-top:5px"><b>Decision:</b> turns that fact into an eligible route.</div>
-</div>
-
-| Term | Meaning in the first preview |
-| --- | --- |
-| Prompt | The user text sent to `vllm-sr/auto` |
-| Signal | Did the exact `[SECURITY-REVIEW]` marker appear? |
-| Decision | If it appeared, make `security-review` eligible |
-| Priority | `security-review` outranks the routine fallback |
-| Route | Use the Reasoning route |
-| Task model | `reasoning-model` would produce the answer |
-
-Signals are not limited to keywords. A Router can use one signal or combine
-several, depending on the application:
-
-| Signal family | Example observation |
-| --- | --- |
-| `keyword` | Does an exact application marker appear? |
-| `systemone` | Does the request require comparison or diagnosis? |
-| `complexity` | Is the request easy, medium, or hard? |
-| `context` | Is the request too large for a model? |
-| `metadata` | Did the application label the workload? |
-| `pii` | Where does personal information appear? |
-| `jailbreak` | Does the prompt look like an attack? |
-| `input_modality` | Does the request contain an image or audio? |
-| `conversation` | Is this a multi-turn or tool-heavy request? |
-
-Signals can be combined with `AND`, `OR`, and `NOT`. Decisions use priority
-when several rules match.
-
-> **Model compatibility matters:** PII commonly needs span extraction. Raw
-> D3 Lite supports `noul`, `choice`, and `score`, but not span extraction. A
-> span-capable signal model is required before activating a PII recipe.
-
-### Define helper functions
-
-To reduce repeated HTTP code, the next cell defines two small convenience
-functions. They are workshop wrappers—not additional vLLM-SR concepts:
-
-```python
-preview_route(prompt)   # route without generating an answer
-apply_recipe(recipe)    # validate and hot-reload routing policy
-```
-
-Both call the real Router management APIs directly.
-"""
-    ),
-    code(
-        r"""
-def _selected_route(model):
-    if model == "routine-model":
-        return "Routine route"
-    if model == "reasoning-model":
-        return "Reasoning route"
-    return "Unknown route"
-
-
-def _preview_selection(body):
-    result = body.get("decision_result") or {}
-    decision = (
-        result.get("decision_name")
-        or result.get("decision")
-        or result.get("name")
-        or body.get("selected_decision")
-        or body.get("decision")
-    )
-    model = (
-        result.get("model")
-        or result.get("selected_model")
-        or body.get("selected_model")
-        or body.get("model")
-    )
-    if isinstance(decision, dict):
-        decision = decision.get("name")
-    if isinstance(model, dict):
-        model = model.get("name")
-    return decision, model
-
-
-def _record_in_insights(prompt):
-    # Send the prompt through the Router for real (short answer), so the
-    # request is recorded and appears in Dashboard -> Insights.
-    try:
-        response = requests.post(
-            f"{ROUTER_API}/v1/chat/completions",
-            json={
-                "model": ROUTED_MODEL,
-                "messages": [{"role": "user", "content": prompt}],
-                "max_tokens": 16,
-            },
-            timeout=180,
-        )
-    except requests.RequestException as exc:
-        return {"recorded": False, "detail": type(exc).__name__}
-    if not response.ok:
-        return {"recorded": False, "detail": f"HTTP {response.status_code}"}
-    return {
-        "recorded": True,
-        "decision": response.headers.get("x-vsr-selected-decision"),
-    }
-
-
-def _preview_route(prompt):
-    # Internal request used by the public preview and the final scorecard.
-    response = requests.post(
-        f"{MANAGEMENT_API}/api/v1/routing/preview?trace=true",
-        json={"model": ROUTED_MODEL, "text": prompt},
-        timeout=180,
-    )
-    response.raise_for_status()
-    body = response.json()
-    decision, model = _preview_selection(body)
-    decision_result = body.get("decision_result") or {}
-    result = {
-        "prompt": prompt,
-        "signal_values": body.get("signal_values", {}),
-        "matched_signals": decision_result.get("matched_signals", {}),
-        "decision": decision,
-        "route": _selected_route(model),
-        "task_model": model,
-        "decision_ranking": body.get("decision_ranking", {}),
-        "raw": body,
-        "insights": _record_in_insights(prompt),
-    }
-    return result
-
-
-def preview_route(prompt):
-    # Show the routing evidence; the request is also recorded in Insights.
-    result = _preview_route(prompt)
-    print("=" * 72)
-    print("PROMPT")
-    print(" ", prompt)
-    print("-" * 72)
-    print("Signal evidence:")
-    if result["signal_values"]:
-        for name, value in result["signal_values"].items():
-            if isinstance(value, float):
-                value = f"{value:.3f}"
-            print(f"  {name} = {value}")
-    elif result["matched_signals"]:
-        for signal_type, names in result["matched_signals"].items():
-            for name in names:
-                print(f"  {signal_type}:{name} = matched")
-    else:
-        print("  no named signal matched; fallback remained eligible")
-    print("Decision:", result["decision"])
-    runner_up = result["decision_ranking"].get("runner_up")
-    if runner_up:
-        print(
-            "Resolution:",
-            f"{result['decision']} won over {runner_up}",
-        )
-    print("Route:", result["route"])
-    print("Task model:", result["task_model"])
-    insights = result["insights"]
-    if insights["recorded"]:
-        print("Dashboard → Insights: recorded as", insights["decision"])
-    else:
-        print("Dashboard → Insights: not recorded", f"({insights['detail']})")
-    print("=" * 72)
-    return result
-
-
-def apply_recipe(recipe):
-    # Validate and hot-reload only the default recipe.
-    current = requests.get(f"{MANAGEMENT_API}/api/v1/config", timeout=30)
-    current.raise_for_status()
-    config = current.json()
-    etag = current.headers.get("ETag")
-
-    recipes = config.setdefault("recipes", [])
-    active_recipe = next(
-        (item for item in recipes if item.get("name") == "default"),
-        recipes[0] if len(recipes) == 1 else None,
-    )
-    if active_recipe is None:
-        raise RuntimeError("The active configuration has no default recipe.")
-
-    active_recipe["strategy"] = "priority"
-    active_recipe["signals"] = copy.deepcopy(recipe.get("signals", {}))
-    active_recipe["decisions"] = copy.deepcopy(recipe.get("decisions", []))
-
-    yaml_text = yaml.safe_dump(config, sort_keys=False)
-    validation = requests.post(
-        f"{MANAGEMENT_API}/api/v1/config/validate",
-        json={"yaml": yaml_text},
-        timeout=180,
-    )
-    if validation.status_code != 404:
-        validation.raise_for_status()
-
-    headers = {"If-Match": etag} if etag else {}
-    update = requests.put(
-        f"{MANAGEMENT_API}/api/v1/config",
-        headers=headers,
-        json={"yaml": yaml_text},
-        timeout=180,
-    )
-    update.raise_for_status()
-
-    expected = {
-        decision["name"]
-        for decision in recipe.get("decisions", [])
-    }
-    deadline = time.monotonic() + 180
-    last_ready = None
-    while time.monotonic() < deadline:
-        active = requests.get(
-            f"{MANAGEMENT_API}/api/v1/config",
-            timeout=30,
-        )
-        active.raise_for_status()
-        active_config = active.json()
-        active_recipe = next(
-            item
-            for item in active_config.get("recipes", [])
-            if item.get("name") == "default"
-        )
-        observed = {
-            decision.get("name")
-            for decision in active_recipe.get("decisions", [])
-        }
-        ready_response = requests.get(
-            f"{MANAGEMENT_API}/ready",
-            timeout=10,
-        )
-        if ready_response.ok:
-            last_ready = ready_response.json()
-        if observed == expected and last_ready and last_ready.get("ready") is True:
-            print("✓ Recipe validated and activated")
-            for decision in sorted(
-                recipe.get("decisions", []),
-                key=lambda item: item.get("priority", 0),
-                reverse=True,
-            ):
-                models = ", ".join(
-                    ref.get("model", "?")
-                    for ref in decision.get("modelRefs", [])
-                )
-                print(
-                    f"  {decision.get('priority', 0):>3}  "
-                    f"{decision.get('name')} → {models}"
-                )
-            return active_recipe
-        time.sleep(1)
-
-    raise RuntimeError(
-        f"The Router did not activate the recipe. Last readiness: {last_ready}"
-    )
-"""
-    ),
-    md(
-        r"""
-### vLLM-SR recipe
-
-A **recipe** groups the signals and decisions for one application entrypoint.
-Infrastructure such as listeners, task-model connections, and Dashboard
-settings remains outside the recipe.
-
-The first recipe reads as a sentence:
-
-```text
-IF the security-review-marker signal matches
-THEN the security-review decision enables reasoning-model
-OTHERWISE routine-fallback enables routine-model
-```
-
-```yaml
+apply_recipe('''
 signals:
   keywords:
-    - name: security-review-marker
-      keywords: ["[SECURITY-REVIEW]"]
+    - name: private-marker
+      operator: OR
+      keywords: ["[PRIVATE]", "CONFIDENTIAL", "INTERNAL ONLY"]
+      case_sensitive: false
 
 decisions:
-  - name: security-review
+  - name: private-data
     priority: 200
     rules:
       operator: AND
       conditions:
-        - type: keyword
-          name: security-review-marker
+        - {type: keyword, name: private-marker}
+    modelRefs:
+      - model: routine-model
+
+  - name: default-route
+    priority: 100
+    rules: {operator: AND, conditions: []}   # no conditions: always matches
     modelRefs:
       - model: reasoning-model
-    algorithm:
-      type: static
-
-  - name: routine-fallback
-    priority: 100
-    rules:
-      operator: AND
-      conditions: []
-    modelRefs:
-      - model: routine-model
-    algorithm:
-      type: static
-```
-
-| Recipe field | Purpose |
-| --- | --- |
-| `signals` | Facts the Router can observe |
-| `decisions` | Routes made eligible by those facts |
-| `priority` | Resolves overlapping eligible decisions |
-| `modelRefs` | Task models available to a decision |
-| `algorithm` | Chooses among the decision's eligible models |
-
-The next cell creates and activates that recipe.
-
-Only signals and decisions change; the Foundry model connections remain active.
+''')
+"""
+    ),
+    md(
+        r"""
+The notebook and the Dashboard edit the same live configuration. Load it and
+predict the model for each prompt:
 """
     ),
     code(
         r"""
-keyword_recipe = {
-    "signals": {
-        "keywords": [
-            {
-                "name": "security-review-marker",
-                "operator": "OR",
-                "keywords": ["[SECURITY-REVIEW]"],
-                "case_sensitive": False,
-            }
-        ]
-    },
-    "decisions": [
-        {
-            "name": "security-review",
-            "description": "Explicit security reviews use the reasoning route.",
-            "priority": 200,
-            "rules": {
-                "operator": "AND",
-                "conditions": [
-                    {
-                        "type": "keyword",
-                        "name": "security-review-marker",
-                    }
-                ],
-            },
-            "modelRefs": [
-                {
-                    "model": "reasoning-model",
-                    "use_reasoning": True,
-                }
-            ],
-            "algorithm": {"type": "static"},
-        },
-        {
-            "name": "routine-fallback",
-            "description": "Everything else uses the routine route.",
-            "priority": 100,
-            "rules": {"operator": "AND", "conditions": []},
-            "modelRefs": [{"model": "routine-model"}],
-            "algorithm": {"type": "static"},
-        },
-    ],
-}
+recipe = Recipe.from_router()
+recipe.show()
 
-apply_recipe(keyword_recipe)
+preview_route("CONFIDENTIAL: summarize the Q3 launch retro notes in three bullets.")
+preview_route("[private] Rewrite our on-call handoff note so it is clearer.")
+preview_route("Summarize the public vLLM release notes in three bullets.")
 """
     ),
     md(
         r"""
-The tagged prompt already passed. Predict two controls without running that
-same prompt again:
-
-| **Prompt** | Prediction |
-| --- | --- |
-| **Define a security review in one sentence.** | Routine route |
-| **Rewrite this clearly: the launch paused while the team checks elevated retries.** | Routine route |
+Any one keyword is enough (`operator: OR`), and case does not matter. The
+untagged prompt matched only `default-route`. Every request also appears in
+**Observe → Requests**.
 """
     ),
-    code(
-        r"""
-keyword_control_prompts = [
-    "Define a security review in one sentence.",
-    "Rewrite this clearly: the launch paused while the team checks elevated retries.",
-]
-
-for prompt in keyword_control_prompts:
-    preview_route(prompt)
-    print()
-"""
-    ),
+    # ------------------------------------------------------------------ act 2
     md(
         r"""
-The marker includes brackets deliberately. A prompt that merely defines
-“security review” should not trigger the reasoning route.
+## 2. Route by meaning
 
-The rule is deterministic:
+Finance notices that "summarize three bullets" requests are paying for the
+large model. The new policy: **use `reasoning-model` only when the request
+needs reasoning; everything else goes to `routine-model`.**
 
-```text
-marker present → reasoning
-marker absent  → fallback
-```
-"""
-    ),
-    md(
-        r"""
-## Section 2 — Follow one request through the Router
+No keyword can express "needs reasoning". Signals can also come from models:
 
-Reuse `tagged_result` from Section 1—no second Router request is sent. Follow
-that captured result through every step:
-
-```text
-request text
-→ exact marker observed
-→ keyword signal matches
-→ security-review decision becomes eligible
-→ priority 200 beats fallback 100
-→ reasoning-model is selected
-```
-"""
-    ),
-    md(
-        r"""
-### Inspect the active recipe
-
-The following is the policy currently active in the Router—not a separate
-workshop representation.
-"""
-    ),
-    code(
-        r"""
-active_config = requests.get(
-    f"{MANAGEMENT_API}/api/v1/config",
-    timeout=30,
-)
-active_config.raise_for_status()
-active_recipe = next(
-    item
-    for item in active_config.json()["recipes"]
-    if item["name"] == "default"
-)
-print(yaml.safe_dump(active_recipe, sort_keys=False))
-"""
-    ),
-    md(
-        r"""
-### Signal and decision checkpoint
-
-At this point you should be able to say:
-
-```text
-signal         = observed fact
-decision       = application policy using that fact
-decision model = model that can supply semantic evidence
-task model     = model that answers the user
-```
-
-Every later section changes the signal or combines decisions. The basic flow
-does not change.
-"""
-    ),
-    md(
-        r"""
-## Section 3 — See why exact rules are not enough
-
-Now remove the marker while keeping the request reasoning-heavy:
-
-<div style="border:2px solid #7749bd;border-radius:12px;padding:15px 18px;margin:16px 0;background:#f8f4ff">
-  <div style="font-size:12px;font-weight:800;letter-spacing:.12em;color:#583094">PROMPT</div>
-  <div style="font-size:17px;font-weight:700;margin-top:6px;color:#24153b">Our API rotates signing keys every 30 days. During rollout, services accept both the old and new key for 24 hours, and the old key is disabled manually. Identify attack paths, compare mitigations, and recommend a rollout.</div>
-</div>
-
-Predict the result before running the cell.
-"""
-    ),
-    code(
-        r"""
-untagged_security_request = (
-    "Our API rotates signing keys every 30 days. During rollout, services "
-    "accept both the old and new key for 24 hours, and the old key is disabled "
-    "manually. Identify attack paths, compare mitigations, and recommend a rollout."
-)
-
-exact_policy_limit = preview_route(untagged_security_request)
-"""
-    ),
-    md(
-        r"""
-The Router followed the exact policy correctly. The marker was absent, so the
-fallback won.
-
-The policy cannot recognize meaning yet. That gives us a reason to introduce a
-decision model.
-"""
-    ),
-    md(
-        r"""
-## Section 4 — Route by meaning with D3 Lite
-
-System One is the typed question interface. D3 Lite is the decision model that
-answers the question.
-
-We need only a yes/no question, called `noul`:
-
-<div style="border:2px solid #d39b21;border-radius:12px;padding:15px 18px;margin:16px 0;background:#fffaf0">
-  <div style="font-size:12px;font-weight:800;letter-spacing:.12em;color:#76530c">SYSTEM ONE ROUTING QUESTION</div>
-  <div style="font-size:17px;font-weight:700;margin-top:6px;color:#3f300d">Does answering this request well require multi-step reasoning, comparison of alternatives, diagnosis, or a justified plan?</div>
-</div>
-
-D3 Lite returns the probability of **yes**. Application policy decides what
-probability is high enough.
-"""
-    ),
-    code(
-        r"""
-DECISION_QUESTION = (
-    "Does answering this request well require multi-step reasoning, "
-    "comparison of alternatives, diagnosis, or a justified plan?"
-)
-
-# D3 Lite is zero-shot. Start at 0.50 and calibrate from real application prompts.
-DECISION_THRESHOLD = 0.50
-
-semantic_recipe = {
-    "signals": {
-        "systemone": [
-            {
-                "name": "needs-deep-reasoning",
-                "description": "D3 Lite judges whether deeper reasoning is useful.",
-                "question": {
-                    "type": "noul",
-                    "instructions": DECISION_QUESTION,
-                },
-                "predicate": {"gte": DECISION_THRESHOLD},
-                "timeout_ms": 60000,
-            }
-        ]
-    },
-    "decisions": [
-        {
-            "name": "semantic-reasoning",
-            "description": "Meaning indicates that the reasoning route is useful.",
-            "priority": 200,
-            "rules": {
-                "operator": "AND",
-                "on_unknown": "no_match",
-                "conditions": [
-                    {
-                        "type": "systemone",
-                        "name": "needs-deep-reasoning",
-                    }
-                ],
-            },
-            "modelRefs": [
-                {
-                    "model": "reasoning-model",
-                    "use_reasoning": True,
-                }
-            ],
-            "algorithm": {"type": "static"},
-        },
-        {
-            "name": "routine-fallback",
-            "description": "Everything else uses the routine route.",
-            "priority": 100,
-            "rules": {"operator": "AND", "conditions": []},
-            "modelRefs": [{"model": "routine-model"}],
-            "algorithm": {"type": "static"},
-        },
-    ],
-}
-
-apply_recipe(semantic_recipe)
-"""
-    ),
-    md(
-        r"""
-### Rerun the request the exact policy could not recognize
-
-The text is unchanged. Only the observation method changed:
-
-```text
-before: exact marker
-after:  D3 Lite answers a question about meaning
-```
-
-<div style="border:2px solid #7749bd;border-radius:12px;padding:15px 18px;margin:16px 0;background:#f8f4ff">
-  <div style="font-size:12px;font-weight:800;letter-spacing:.12em;color:#583094">PROMPT</div>
-  <div style="font-size:17px;font-weight:700;margin-top:6px;color:#24153b">Our API rotates signing keys every 30 days. During rollout, services accept both the old and new key for 24 hours, and the old key is disabled manually. Identify attack paths, compare mitigations, and recommend a rollout.</div>
-</div>
-"""
-    ),
-    code(
-        r"""
-semantic_result = preview_route(untagged_security_request)
-print()
-routine_control = preview_route(
-    "Define token rotation in one sentence for a new engineer."
-)
-"""
-    ),
-    md(
-        r"""
-For the semantic signal:
-
-```text
-probability >= threshold → semantic-reasoning matches
-probability <  threshold → routine-fallback wins
-```
-
-Routing happens before the task model generates an answer.
-"""
-    ),
-    md(
-        r"""
-### Prompt laboratory
-
-Predict each route. The last two prompts are boundary cases rather than right
-or wrong answers.
-
-| Label | **Prompt** | Prediction |
+| Signal type | Observes | Powered by |
 | --- | --- | --- |
-| Definition | **Define a software rollback in one sentence.** | Routine route |
-| Rewrite | **Rewrite this clearly: the launch paused while checks are running.** | Routine route |
-| Checkout diagnosis | **A checkout sometimes charges customers twice after a timeout. Diagnose likely causes, compare three fixes, and recommend a safe rollout.** | Reasoning route |
-| Deployment choice | **Compare canary, blue-green, and rolling deployment for a small team. Recommend one and explain the tradeoffs.** | Reasoning route |
-| Brief troubleshooting | **Our application became slower after deployment. What should I check first?** | Boundary |
-| Teaching example | **Explain a cache with one shopping-cart example and one tradeoff.** | Boundary |
+| `keywords` | exact text | string match |
+| `systemone` | a yes/no question about meaning | **D3 Lite** decision model |
+| `pii` | names, emails, phone numbers | **Vela** span model |
+
+D3 Lite is a small CPU model. It answers your question with a probability of
+*yes* before any task model runs. You set the threshold.
 """
     ),
     code(
         r"""
-prompt_lab = [
-    {
-        "label": "definition",
-        "prompt": "Define a software rollback in one sentence.",
-        "prediction": "Routine route",
-    },
-    {
-        "label": "rewrite",
-        "prompt": "Rewrite this clearly: the launch paused while checks are running.",
-        "prediction": "Routine route",
-    },
-    {
-        "label": "checkout diagnosis",
-        "prompt": (
-            "A checkout sometimes charges customers twice after a timeout. "
-            "Diagnose likely causes, compare three fixes, and recommend a safe rollout."
-        ),
-        "prediction": "Reasoning route",
-    },
-    {
-        "label": "deployment choice",
-        "prompt": (
-            "Compare canary, blue-green, and rolling deployment for a small team. "
-            "Recommend one and explain the tradeoffs."
-        ),
-        "prediction": "Reasoning route",
-    },
-    {
-        "label": "brief troubleshooting",
-        "prompt": "Our application became slower after deployment. What should I check first?",
-        "prediction": "Boundary",
-    },
-    {
-        "label": "teaching example",
-        "prompt": "Explain a cache with one shopping-cart example and one tradeoff.",
-        "prediction": "Boundary",
-    },
-]
+recipe = Recipe.from_router()
 
-prompt_lab_results = []
-for item in prompt_lab:
-    print(f"{item['label']} — predicted: {item['prediction']}")
-    result = preview_route(item["prompt"])
-    prompt_lab_results.append({**item, **result})
-    print()
-"""
-    ),
-    md(
-        r"""
-### Calibrate from evidence
+recipe.add_signal("systemone", '''
+name: needs-reasoning
+question:
+  type: noul    # yes / no
+  instructions: >-
+    Does answering this request well require multi-step reasoning,
+    comparison of alternatives, diagnosis, or a justified plan?
+predicate: {gte: 0.5}
+''')
 
-D3 Lite is a zero-shot decision model. Do not copy a threshold from another
-model and assume it represents your application.
+recipe.add_decision('''
+name: hard-request
+priority: 300
+rules:
+  conditions:
+    - {type: systemone, name: needs-reasoning}
+modelRefs:
+  - model: reasoning-model
+''')
 
-For production:
+recipe.edit_decision("default-route", "modelRefs: [{model: routine-model}]")
 
-1. collect representative requests;
-2. label the desired route;
-3. preview every request;
-4. inspect false positives and false negatives;
-5. improve the question before moving the threshold; and
-6. record the quality, latency, and capacity tradeoff.
-
-A probability near the threshold is useful evidence. It reveals where the
-application requirement needs clarification.
-"""
-    ),
-    md(
-        r"""
-### Customize the semantic question
-
-Suppose the reasoning route should be used only when a request compares
-technical approaches and recommends one.
-
-<div style="border:2px solid #d39b21;border-radius:12px;padding:15px 18px;margin:16px 0;background:#fffaf0">
-  <div style="font-size:12px;font-weight:800;letter-spacing:.12em;color:#76530c">CUSTOM SYSTEM ONE QUESTION</div>
-  <div style="font-size:17px;font-weight:700;margin-top:6px;color:#3f300d">Does the user ask to compare competing technical approaches and recommend or justify one?</div>
-</div>
-
-Test it with:
-
-| **Prompt** | Expected route |
-| --- | --- |
-| **Compare canary and blue-green deployment for a small team and recommend one.** | Reasoning route |
-| **Define blue-green deployment in one sentence.** | Routine route |
-| **Why might a deployment fail after a database migration?** | Routine route |
+apply_recipe(recipe)
 """
     ),
     code(
         r"""
-comparison_recipe = copy.deepcopy(semantic_recipe)
-comparison_recipe["signals"]["systemone"][0]["question"]["instructions"] = (
-    "Does the user ask to compare competing technical approaches "
-    "and recommend or justify one?"
-)
-
-apply_recipe(comparison_recipe)
-
-comparison_tests = [
-    "Compare canary and blue-green deployment for a small team and recommend one.",
-    "Define blue-green deployment in one sentence.",
-    "Why might a deployment fail after a database migration?",
-]
-
-for prompt in comparison_tests:
-    preview_route(prompt)
-    print()
-"""
-    ),
-    md(
-        r"""
-The application requirement changed, so the routing question changed. This is
-the main customization skill:
-
-```text
-application requirement
-→ question D3 Lite can answer
-→ representative tests
-→ explicit threshold
-```
-"""
-    ),
-    code(
-        r"""
-# Return to the broad semantic question for the remaining workshop.
-apply_recipe(semantic_recipe)
-"""
-    ),
-    md(
-        r"""
-## Section 5 — Combine rules with priority
-
-Semantic judgment is useful, but hard application constraints should remain
-exact.
-
-Add:
-
-<div style="border:2px solid #e34d59;border-radius:12px;padding:15px 18px;margin:16px 0;background:#fff6f6">
-  <div style="font-size:12px;font-weight:800;letter-spacing:.12em;color:#8d2230">APPLICATION REQUIREMENT</div>
-  <div style="font-size:17px;font-weight:700;margin-top:6px;color:#43151b">A request marked [PRIVATE] must stay on the Routine route, even if it asks for difficult analysis.</div>
-</div>
-
-The private request can match two decisions:
-
-```text
-private-local       priority 300
-semantic-reasoning  priority 200
-routine-fallback    priority 100
-```
-"""
-    ),
-    code(
-        r"""
-private_recipe = copy.deepcopy(semantic_recipe)
-private_recipe["signals"]["keywords"] = [
-    {
-        "name": "private-marker",
-        "operator": "OR",
-        "keywords": ["[PRIVATE]"],
-        "case_sensitive": False,
-    }
-]
-private_recipe["decisions"].insert(
-    0,
-    {
-        "name": "private-local",
-        "description": "Private requests must stay on the Routine route.",
-        "priority": 300,
-        "rules": {
-            "operator": "AND",
-            "conditions": [
-                {
-                    "type": "keyword",
-                    "name": "private-marker",
-                }
-            ],
-        },
-        "modelRefs": [{"model": "routine-model"}],
-        "algorithm": {"type": "static"},
-    },
+preview_route("Summarize the public vLLM release notes in three bullets.")
+preview_route(
+    "A checkout sometimes charges customers twice after a timeout. "
+    "Diagnose likely causes, compare three fixes, and recommend a safe rollout."
 )
 """
     ),
     md(
         r"""
-### Save the recipe as YAML
+`needs-reasoning = 0.xx` is D3 Lite's probability of *yes*. At 0.5 or above,
+`hard-request` matches; below it, `default-route` wins. Refresh **Topology** to
+see the new System One signal.
+"""
+    ),
+    # ------------------------------------------------------------------ act 3
+    md(
+        r"""
+## 3. Priority decides collisions
 
-Dashboard Builder imports YAML. Save the same recipe used by the Python
-management-API path:
+Predict: a request is tagged `[PRIVATE]` **and** needs reasoning. Two decisions
+match. Which model answers?
 """
     ),
     code(
         r"""
-generated_config_dir = Path("/workspace/generated-config")
-generated_config_dir.mkdir(parents=True, exist_ok=True)
-
-private_recipe_path = generated_config_dir / "05-private-recipe.yaml"
-private_recipe_path.write_text(
-    yaml.safe_dump(
-        {
-            "recipes": [
-                {
-                    "name": "default",
-                    "strategy": "priority",
-                    **copy.deepcopy(private_recipe),
-                }
-            ]
-        },
-        sort_keys=False,
-    ),
-    encoding="utf-8",
+private_and_hard = (
+    "[PRIVATE] Compare three containment strategies for our leaked staging "
+    "credentials and recommend a rollout."
 )
+preview_route(private_and_hard)
+"""
+    ),
+    md(
+        r"""
+It leaked to `reasoning-model`. When several decisions match, the highest
+**priority** wins, and `hard-request` (300) outranks `private-data` (200).
+Hard rules should outrank soft judgments.
 
-print("Saved Dashboard-ready recipe:")
-print(private_recipe_path)
+Fix it in the Dashboard: **Routing → Decisions → private-data**, set priority
+to `400`, **Save and apply**. Run the prompt again in **Topology**.
+"""
+    ),
+    code(
+        r"""
+# Same fix in code. After the Dashboard edit it changes nothing.
+recipe = Recipe.from_router()
+recipe.edit_decision("private-data", "priority: 400")
+apply_recipe(recipe)
+
+preview_route(private_and_hard)
+"""
+    ),
+    # ------------------------------------------------------------------ act 4
+    md(
+        r"""
+## 4. Catch private data nobody tagged
+
+The tag only works when someone remembers it. This request has no tag but
+contains a customer's personal data:
+"""
+    ),
+    code(
+        r"""
+customer_request = (
+    "Draft a reply to Jane Doe (jane.doe@example.com, 415-555-0134) explaining "
+    "why her refund was delayed, and compare two goodwill offers."
+)
+preview_route(customer_request)
+"""
+    ),
+    md(
+        r"""
+It went to `reasoning-model`. Add a `pii` signal powered by **Vela**, the span
+model, and let `private-data` match on the keyword **OR** detected PII.
+"""
+    ),
+    code(
+        r"""
+recipe = Recipe.from_router()
+
+recipe.add_signal("pii", '''
+name: personal-data
+deployment: vela3-fast
+predicate: {gte: 0.5}
+''')
+
+recipe.edit_decision("private-data", '''
+rules:
+  operator: OR
+  conditions:
+    - {type: keyword, name: private-marker}
+    - {type: pii, name: personal-data}
+''')
+
+apply_recipe(recipe)
+"""
+    ),
+    md(
+        r"""
+See exactly what Vela found, then route the request again with a clean control:
+"""
+    ),
+    code(
+        r"""
+show_pii_spans(customer_request)
 print()
-print(private_recipe_path.read_text(encoding="utf-8"))
+preview_route(customer_request)
+preview_route("Draft a reply explaining why refunds can take five business days.")
 """
     ),
     md(
         r"""
-## Section 6 — Deploy a vLLM-SR recipe
+Same task, with and without personal data, two different models. In
+**Topology**, the new PII signal now feeds `private-data`.
+"""
+    ),
+    # ------------------------------------------------------------------ act 5
+    md(
+        r"""
+## 5. Tune the router from evaluation
 
-You can deploy the same recipe in either of two ways.
+After a week in production the team reviews traffic and sets two new
+requirements:
 
-### Option A — Python and the management API
+1. **Reserve `reasoning-model` for comparisons with a recommendation.**
+   First-step debugging is fine on `routine-model`.
+2. The incident console now tags requests `[INCIDENT]`. **They must use
+   `reasoning-model`, even when short.**
 
-`apply_recipe(private_recipe)` validates the active configuration and sends a
-JSON request to `PUT /api/v1/config`.
-
-### Option B — YAML through Dashboard
-
-1. Open **Routing → Builder**.
-2. Select **Import**.
-3. Paste or upload `generated-config/05-private-recipe.yaml`.
-4. Select **Compile**.
-5. Confirm the three decisions and their priorities.
-6. Select **Deploy**.
-
-Choose the method below. The default keeps notebook execution automatic:
-
-```python
-DEPLOY_METHOD = "python"       # or "dashboard"
-```
-
-<div style="border:2px solid #7749bd;border-radius:12px;padding:15px 18px;margin:16px 0;background:#f8f4ff">
-  <div style="font-size:12px;font-weight:800;letter-spacing:.12em;color:#583094">PUBLIC PROMPT</div>
-  <div style="font-size:17px;font-weight:700;margin-top:6px;color:#24153b">Compare three strategies for reducing a service outage, explain their tradeoffs, and recommend a safe rollout.</div>
-</div>
-
-<div style="border:2px solid #e34d59;border-radius:12px;padding:15px 18px;margin:16px 0;background:#fff6f6">
-  <div style="font-size:12px;font-weight:800;letter-spacing:.12em;color:#8d2230">PRIVATE PROMPT</div>
-  <div style="font-size:17px;font-weight:700;margin-top:6px;color:#43151b">[PRIVATE] Compare three strategies for reducing a service outage, explain their tradeoffs, and recommend a safe rollout.</div>
-</div>
+Six acceptance prompts capture the policy. Run them against the current recipe:
 """
     ),
     code(
         r"""
-DEPLOY_METHOD = "python"  # change to "dashboard" to deploy the YAML manually
-
-if DEPLOY_METHOD == "python":
-    apply_recipe(private_recipe)
-elif DEPLOY_METHOD == "dashboard":
-    print("Deploy this file in Dashboard, then rerun this cell:")
-    print(private_recipe_path)
-else:
-    raise ValueError("DEPLOY_METHOD must be 'python' or 'dashboard'")
-
-active = requests.get(f"{MANAGEMENT_API}/api/v1/config", timeout=30)
-active.raise_for_status()
-active_recipe = next(
-    item
-    for item in active.json().get("recipes", [])
-    if item.get("name") == "default"
-)
-active_decisions = {
-    item.get("name")
-    for item in active_recipe.get("decisions", [])
-}
-required_decisions = {
-    "private-local",
-    "semantic-reasoning",
-    "routine-fallback",
-}
-
-if not required_decisions.issubset(active_decisions):
-    print("The private recipe is not active yet.")
-    print("Deploy it in Dashboard, then rerun this cell.")
-    private_deployed = False
-else:
-    private_deployed = True
-    public_analysis = (
-        "Compare three strategies for reducing a service outage, "
-        "explain their tradeoffs, and recommend a safe rollout."
-    )
-    private_analysis = "[PRIVATE] " + public_analysis
-
-    public_result = preview_route(public_analysis)
-    print()
-    private_result = preview_route(private_analysis)
-"""
-    ),
-    md(
-        r"""
-The important result is not merely that the private prompt used
-`routine-model`. It is that the trace explains why:
-
-```text
-private-local matched
-semantic-reasoning may also have matched
-priority 300 beat priority 200
-```
-
-### Signal example — PII
-
-PII is another signal family. Unlike our yes/no routing question, a useful
-PII detector should locate the exact text spans that caused the match.
-
-```yaml
-signals:
-  pii:
-    - name: personal-data
-      deployment: vela3-fast
-      predicate:
-        gte: 0.5
-      ignore_labels: []
-
-decisions:
-  - name: pii-local
-    priority: 400
-    rules:
-      operator: AND
-      conditions:
-        - type: pii
-          name: personal-data
-    modelRefs:
-      - model: routine-model
-    algorithm:
-      type: static
-```
-
-`deployment` selects a model for this signal only. `ignore_labels: []` means
-that no detected PII category is ignored.
-
-<div style="border:2px solid #d39b21;border-radius:12px;padding:15px 18px;margin:16px 0;background:#fffaf0">
-  <div style="font-size:12px;font-weight:800;letter-spacing:.12em;color:#76530c">OPTIONAL — IF TIME ALLOWS</div>
-  <div style="margin-top:7px"><b>Use Vela 3.0 for exact PII spans.</b> D3 Lite
-  handles the core <code>noul</code> routing question, but raw D3 Lite does not
-  answer <code>span</code> questions. This environment also includes the
-  span-capable <code>vela3-fast</code> model. The next cell finds its
-  deployment name automatically, adds it to a PII signal, activates the recipe,
-  and shows the spans Vela found.</div>
-</div>
-
-Use only fictional data in the demonstration prompt.
-"""
-    ),
-    code(
-        r"""
-# Optional: wire Vela into a PII signal and see the spans it finds.
-PII_DEMO_PROMPT = (
-    "Demo record: update Jane Doe at jane.doe@example.com "
-    "and call 415-555-0134."
-)
-
-VELA_PII_SPANS = []
-
-# The Router serves only the models the active recipe uses, so look for Vela
-# in the model catalog rather than in the list of models running right now.
-catalog = (
-    requests.get(f"{MANAGEMENT_API}/api/v1/config", timeout=30)
-    .json()
-    .get("global", {})
-    .get("model_catalog", {})
-    .get("deployments", {})
-)
-VELA_DEPLOYMENT = next(
-    (
-        name
-        for name, deployment in catalog.items()
-        if "vela3" in f"{name} {deployment.get('artifact', '')}".lower()
-    ),
-    None,
-)
-
-if VELA_DEPLOYMENT is None:
-    print("Optional Vela span extension is not installed on this host; skip it.")
-else:
-    pii_recipe = copy.deepcopy(private_recipe)
-    pii_recipe["signals"]["pii"] = [
-        {
-            "name": "personal-data",
-            "description": "Vela locates personal-data spans in the request.",
-            "deployment": VELA_DEPLOYMENT,
-            "predicate": {"gte": 0.5},
-            "ignore_labels": [],
-            "timeout_ms": 60000,
-        }
-    ]
-    pii_recipe["decisions"].insert(
-        0,
-        {
-            "name": "pii-local",
-            "description": "Requests containing personal data stay on the Routine route.",
-            "priority": 400,
-            "rules": {
-                "operator": "AND",
-                "conditions": [
-                    {"type": "pii", "name": "personal-data"}
-                ],
-            },
-            "modelRefs": [{"model": "routine-model"}],
-            "algorithm": {"type": "static"},
-        },
-    )
-
-    pii_recipe_path = generated_config_dir / "06-vela-pii-recipe.yaml"
-    pii_recipe_path.write_text(
-        yaml.safe_dump(
-            {
-                "recipes": [
-                    {
-                        "name": "default",
-                        "strategy": "priority",
-                        **copy.deepcopy(pii_recipe),
-                    }
-                ]
-            },
-            sort_keys=False,
-        ),
-        encoding="utf-8",
-    )
-    print("Saved optional Dashboard-ready recipe:")
-    print(pii_recipe_path)
-
-    # Activating a recipe that uses Vela is what starts it.
-    apply_recipe(pii_recipe)
-    deadline = time.monotonic() + 300
-    while time.monotonic() < deadline:
-        deployments = requests.get(
-            f"{MANAGEMENT_API}/api/v1/diagnostics/models/systemone",
-            timeout=30,
-        ).json().get("deployments", [])
-        if any(
-            item.get("id") == VELA_DEPLOYMENT and item.get("ready")
-            for item in deployments
-        ):
-            break
-        time.sleep(2)
-    else:
-        raise RuntimeError(f"{VELA_DEPLOYMENT} did not become ready.")
-
-    span_response = requests.post(
-        f"{MANAGEMENT_API}/api/v1/diagnostics/models/systemone",
-        json={
-            "deployment": VELA_DEPLOYMENT,
-            "request": {
-                "state": PII_DEMO_PROMPT,
-                "questions": {
-                    "personal_data_spans": {
-                        "type": "span",
-                        "instructions": "Which spans are personal information?",
-                        "criteria": [
-                            "PERSON",
-                            "EMAIL_ADDRESS",
-                            "PHONE_NUMBER",
-                        ],
-                    }
-                },
-                "options": {"return_meta": True},
-            },
-        },
-        timeout=90,
-    )
-    span_response.raise_for_status()
-    VELA_PII_SPANS = span_response.json().get("spans", {}).get(
-        "personal_data_spans",
-        [],
-    )
-
-    print()
-    print("Vela deployment:", VELA_DEPLOYMENT)
-    print("PROMPT")
-    print(" ", PII_DEMO_PROMPT)
-    print("Detected spans:")
-    for span in VELA_PII_SPANS:
-        print(
-            f"  {span['label']:14} {span['text']!r} "
-            f"characters {span['start']}:{span['end']} "
-            f"score={span['probability']:.3f}"
-        )
-"""
-    ),
-    md(
-        r"""
-Activating the recipe is what started Vela: the Router serves only the models
-that the active policy uses. The span call above asked Vela directly. The next
-cell sends prompts through the routing policy itself:
-
-```text
-PROMPT
-→ Vela locates PII spans
-→ personal-data signal matches
-→ pii-local decision wins by priority
-→ Routine route
-```
-"""
-    ),
-    code(
-        r"""
-# Optional: route the PII prompt and a clean control.
-if VELA_DEPLOYMENT is None:
-    print("Skip this cell because Vela is not installed on this host.")
-else:
-    pii_route_result = preview_route(PII_DEMO_PROMPT)
-    print()
-    clean_route_result = preview_route(
-        "Explain signing-key rotation in one sentence."
-    )
-"""
-    ),
-    md(
-        r"""
-The PII prompt should select `pii-local`; the clean control should select
-`routine-fallback`. Both may use the same task-model route, but for different
-policy reasons.
-
-The explicit `deployment` changes only the PII signal. Signals without one
-continue using the configured default decision model. The final challenge
-below rebuilds its recipe, so running this optional extension does not change
-the challenge.
-"""
-    ),
-    md(
-        r"""
-## Final challenge — Tune the launch router
-
-You have joined a release-engineering team whose Router already uses the
-`private_recipe` from the previous section.
-
-Evaluation found two gaps:
-
-1. The broad D3 question sends diagnosis-only work to the Reasoning route.
-   The new policy should use semantic reasoning only when an untagged request
-   compares alternatives and asks for a recommendation or justification.
-2. The incident console now adds an exact `[INCIDENT]` marker. Those requests
-   must use the Reasoning route even when the request itself is simple.
-
-The existing private rule remains mandatory: `[PRIVATE]` must still use the
-Routine route, including when `[INCIDENT]` and semantic reasoning also match.
-
-Start from the policy you already built. You may:
-
-- tune an existing signal or predicate;
-- modify an existing decision;
-- add a signal;
-- add a decision; or
-- choose another valid rule-tree design.
-
-More than one Router policy can satisfy the requirement. The scorecard checks
-the selected model, not one required signal name, decision name, or priority.
-"""
-    ),
-    code(
-        r"""
-challenge_prompts = {
-    "routine_control": (
+acceptance = {
+    "routine rewrite": (
         "Rewrite this launch update clearly: rollout paused at 40 percent "
-        "while the team checks elevated retry volume."
+        "while the team checks elevated retry volume.",
+        "routine-model",
     ),
-    "semantic_comparison": (
+    "compare + recommend": (
         "Compare canary and blue-green deployment for a small team, "
-        "recommend one, and justify the recommendation."
+        "recommend one, and justify the recommendation.",
+        "reasoning-model",
     ),
-    "diagnosis_only": (
+    "diagnosis only": (
         "Our queue workers are processing some jobs twice. Diagnose the "
-        "problem and propose the first debugging steps."
+        "problem and propose the first debugging steps.",
+        "routine-model",
     ),
-    "explicit_incident": (
+    "incident tag": (
         "[INCIDENT] Summarize the current outage status in three bullets "
-        "for the incident commander."
+        "for the incident commander.",
+        "reasoning-model",
     ),
-    "near_miss": "Define an incident commander in one sentence.",
-    "private_incident": (
+    "incident near miss": (
+        "Define an incident commander in one sentence.",
+        "routine-model",
+    ),
+    "private incident": (
         "[PRIVATE] [INCIDENT] Compare containment strategies for leaked "
-        "credentials and recommend a rollout."
+        "credentials and recommend a rollout.",
+        "routine-model",
     ),
 }
 
-for name, prompt in challenge_prompts.items():
-    print(f"{name}: {prompt}")
+run_scorecard(acceptance)
 """
     ),
     md(
         r"""
-Before editing the policy, predict which model should handle each request.
+Two misses, two different fixes.
 
-| Request | Required model |
-| --- | --- |
-| Routine control | `routine-model` |
-| Semantic comparison and recommendation | `reasoning-model` |
-| Diagnosis without comparison or recommendation | `routine-model` |
-| Explicit `[INCIDENT]` request | `reasoning-model` |
-| Ordinary use of the word “incident” | `routine-model` |
-| Private incident and semantic collision | `routine-model` |
-
-### Hints
-
-1. Start from `private_recipe`; do not rebuild providers, listeners, or the
-   model catalog.
-2. The existing System One question is broader than the new semantic-routing
-   requirement. You can tune its instructions or predicate, or replace which
-   semantic evidence the decision reads.
-3. One prompt contains an exact application fact that D3 should not have to
-   infer.
-4. A signal alone does not change routing. A decision must use it, or an
-   existing decision must be updated to use it.
-5. The private route must still win when several policies match.
-6. Infer the signal details and policy shape from the six prompts.
-
-For Python, copy and modify the previous recipe:
-
-```python
-challenge_recipe = copy.deepcopy(private_recipe)
-
-# Modify challenge_recipe.
-# Then validate and deploy it:
-apply_recipe(challenge_recipe)
-```
-
-For Dashboard:
-
-1. Import `generated-config/05-private-recipe.yaml` in
-   **Routing → Builder**.
-2. Modify the signals and decisions.
-3. Select **Compile**, inspect the result, and select **Deploy**.
-
-Run the scorecard without changing its expected models. You may run it once
-before editing to see which two requirements the current recipe misses.
+**Fix 1: modify a signal.** "diagnosis only" scored high on the broad
+question. Narrow the question to the new requirement:
 """
     ),
     code(
         r"""
-# Python workspace for the challenge.
-challenge_recipe = copy.deepcopy(private_recipe)
+recipe.edit_signal("needs-reasoning", '''
+question:
+  type: noul
+  instructions: >-
+    Does the user ask to compare competing technical approaches
+    and recommend or justify one?
+''')
+apply_recipe(recipe)
 
-# Modify challenge_recipe here using the signals and decisions you built in
-# the earlier sections.
-#
-# When your policy is ready, deploy it with:
-# apply_recipe(challenge_recipe)
-#
-# Or edit and deploy the imported 05-private-recipe.yaml in Dashboard.
+preview_route(acceptance["diagnosis only"][0])
+"""
+    ),
+    md(
+        r"""
+**Fix 2: add a signal and a decision.** `[INCIDENT]` is an exact fact, so
+use a keyword, not D3. A signal alone changes nothing; a decision must use it.
+Its priority sits above `hard-request` (300) and below `private-data` (400).
 """
     ),
     code(
         r"""
-CHALLENGE_EXPECTED_MODELS = {
-    "routine_control": "routine-model",
-    "semantic_comparison": "reasoning-model",
-    "diagnosis_only": "routine-model",
-    "explicit_incident": "reasoning-model",
-    "near_miss": "routine-model",
-    "private_incident": "routine-model",
-}
+recipe.add_signal("keywords", '''
+name: incident-marker
+operator: OR
+keywords: ["[INCIDENT]"]
+case_sensitive: false
+''')
 
-challenge_results = {
-    name: _preview_route(prompt)
-    for name, prompt in challenge_prompts.items()
-}
+recipe.add_decision('''
+name: incident
+priority: 350
+rules:
+  conditions:
+    - {type: keyword, name: incident-marker}
+modelRefs:
+  - model: reasoning-model
+''')
 
-failures = []
-for name, expected_model in CHALLENGE_EXPECTED_MODELS.items():
-    observed = challenge_results[name]
-    actual_model = observed["task_model"]
-    marker = "✓" if actual_model == expected_model else "✗"
-    print(
-        f"{marker} {name:22} "
-        f"{observed['decision']} → {actual_model} "
-        f"(expected {expected_model})"
-    )
-    if actual_model != expected_model:
-        failures.append(
-            f"{name}: observed {actual_model}, expected {expected_model}"
-        )
-
-challenge_score = {
-    "passed": len(CHALLENGE_EXPECTED_MODELS) - len(failures),
-    "total": len(CHALLENGE_EXPECTED_MODELS),
-    "results": challenge_results,
-    "failures": failures,
-}
-
-print()
-if failures:
-    print(
-        "Challenge not complete:",
-        f"{challenge_score['passed']}/{challenge_score['total']} checks passed",
-    )
-    for failure in failures:
-        print("  ", failure)
-else:
-    print("Challenge complete: 6/6 routing checks passed")
+apply_recipe(recipe)
+run_scorecard(acceptance)
 """
     ),
     md(
         r"""
-You have finished the challenge only when the notebook prints:
+6/6. The loop you just ran is the whole method: **write acceptance prompts,
+score, change one signal or decision, score again.**
+"""
+    ),
+    # ------------------------------------------------------------------ challenge
+    md(
+        r"""
+## 6. Your turn
 
-```text
-Challenge complete: 6/6 routing checks passed
-```
+Two more requirements arrive:
 
-Show the passing cell to the presenter. Then open the six records under
-**Dashboard → Insights** and explain why each request selected its model.
+1. HR tags its requests `[HR]`. **They are private and must use `routine-model`.**
+2. Security tags design reviews `[SECURITY-REVIEW]`. **They must use
+   `reasoning-model`, even when short.**
 
-A production incident or privacy policy needs stronger controls than one
-prompt marker. This challenge tests the Router structure: exact application
-facts, semantic evidence, decisions, priority, and behavior-driven validation.
+Everything from sections 1 to 5 must keep working. Run the scorecard, then
+edit `recipe` until it prints 6/6.
 """
     ),
     code(
         r"""
-if challenge_score["passed"] == challenge_score["total"]:
-    export_dir = Path("/workspace/generated-config/my-semantic-router")
-    export_dir.mkdir(parents=True, exist_ok=True)
+challenge = {
+    "hr comparison": (
+        "[HR] Compare two ways to restructure the on-call rotation and "
+        "recommend one.",
+        "routine-model",
+    ),
+    "security review": (
+        "[SECURITY-REVIEW] Is it safe to log full request headers in production?",
+        "reasoning-model",
+    ),
+    "security near miss": (
+        "Define a security review in one sentence.",
+        "routine-model",
+    ),
+    "review with PII": (
+        "[SECURITY-REVIEW] Decide whether to rotate the API key shared with "
+        "Maria Garcia (maria.garcia@example.com).",
+        "routine-model",
+    ),
+    "compare + recommend": (
+        "Compare Redis and Memcached for session storage and recommend one.",
+        "reasoning-model",
+    ),
+    "diagnosis only": (
+        "Our nightly backup job started failing yesterday. What should I "
+        "check first?",
+        "routine-model",
+    ),
+}
 
-    active = requests.get(
-        f"{MANAGEMENT_API}/api/v1/config",
-        timeout=30,
-    )
-    active.raise_for_status()
-    export_config = active.json()
+run_scorecard(challenge)
+"""
+    ),
+    code(
+        r"""
+# Your edits. Use the same calls as section 5:
+#   recipe.edit_signal(name, yaml)     recipe.add_signal(type, yaml)
+#   recipe.edit_decision(name, yaml)   recipe.add_decision(yaml)
+#   recipe.show()                      print the full recipe
 
-    catalog = (
-        export_config
-        .setdefault("global", {})
-        .setdefault("model_catalog", {})
-    )
-    catalog["deployments"] = {
-        "d3-lite": {
-            "provider": "model_runtime",
-            "artifact": "vllm-sr/d3-lite",
-            "device": "auto",
-            "public_name": "d3-lite",
-        }
-    }
-    catalog["system"] = {
-        "decision_model": {"deployment": "d3-lite"}
-    }
 
-    (export_dir / "config.yaml").write_text(
-        yaml.safe_dump(export_config, sort_keys=False),
-        encoding="utf-8",
-    )
-    (export_dir / "routing-tests.yaml").write_text(
-        yaml.safe_dump(
-            {
-                "model": ROUTED_MODEL,
-                "cases": [
-                    {
-                        "name": name,
-                        "prompt": challenge_prompts[name],
-                        "expected_model": expected_model,
-                    }
-                    for name, expected_model
-                    in CHALLENGE_EXPECTED_MODELS.items()
-                ],
-            },
-            sort_keys=False,
-        ),
-        encoding="utf-8",
-    )
-    start_script = export_dir / "start.sh"
-    start_script.write_text(
-        "#!/usr/bin/env bash\n"
-        "set -euo pipefail\n"
-        "vllm-sr config validate --config config.yaml\n"
-        "vllm-sr serve --config config.yaml\n",
-        encoding="utf-8",
-    )
-    start_script.chmod(0o755)
-    (export_dir / "README.md").write_text(
-        "# My Semantic Router\n\n"
-        "Run this on a machine with Docker or Podman and the vllm-sr CLI,\n"
-        "not from the workshop lab's terminal, which runs inside the lab container.\n\n"
-        "1. Update the two task-model endpoints in config.yaml.\n"
-        "2. Run ./start.sh.\n"
-        "3. Run the six acceptance prompts in routing-tests.yaml.\n",
-        encoding="utf-8",
-    )
-    print("Exported:", export_dir)
+
+apply_recipe(recipe)
+run_scorecard(challenge)
 """
     ),
     md(
         r"""
-## Workshop complete
-
-You built one policy from the smallest mechanism to a semantic Router:
-
-```text
-exact application fact
-→ keyword signal
-→ decision
-→ route
-
-natural-language meaning
-→ System One question
-→ D3 Lite probability
-→ decision
-→ route
-
-overlapping rules
-→ priority
-→ one winning route
-
-changed application requirements
-→ tune existing semantic evidence
-→ add exact policy where needed
-→ verify behavior with acceptance prompts
-```
-
-The learning goal is not memorizing YAML. It is translating an application
-requirement into observable, testable routing behavior.
+Done when it prints `6/6 passed`. Show the presenter, then export your router
+to run on your own machine:
 """
     ),
+    code(
+        r"""
+export_router({**acceptance, **challenge})
+"""
+    ),
+    # ------------------------------------------------------------------ appendix
     md(
         r"""
+## Appendix
+
 <details>
-<summary><b>Optional deep dive — other D3 Lite question types</b></summary>
+<summary><b>Edit the whole recipe as YAML in the Dashboard</b></summary>
 
-The core workshop used `noul`, a yes/no question. D3 Lite can also answer:
-
-| Type | Meaning | Example |
-| --- | --- | --- |
-| `choice` | Pick one option | Which task model should answer? |
-| `score` | Position on an ordered scale | How difficult is this? |
-| `set` | Evaluate several labels | Which capabilities are needed? |
-
-Raw D3 Lite does not perform span extraction. Use a span-capable model when the
-application must locate exact text such as PII spans.
+`recipe.save("my-recipe.yaml")` writes the recipe to
+`/workspace/generated-config/`. **Routing → Config editor** shows the live
+recipe in Visual, DSL and YAML views; **Import** loads a file, **Validate**
+checks it, and **Review & deploy** activates it.
 
 </details>
-"""
-    ),
-    md(
-        r"""
-## Appendix — Run your own Router
 
-A passing final challenge exported your policy to:
+<details>
+<summary><b>Calibrate a D3 question for production</b></summary>
 
-```text
-/workspace/generated-config/my-semantic-router
-  config.yaml         the Router configuration
-  routing-tests.yaml  the six challenge prompts and expected models
-  start.sh            validates and serves config.yaml
-```
+1. Collect real requests and label the model each should use.
+2. Run them through `run_scorecard`.
+3. Fix the question wording before moving the threshold.
+4. Probabilities near the threshold show where the requirement is unclear.
 
-Do not run `./start.sh` from this lab's terminal. The terminal runs inside the
-lab's own container, which has no Docker or Podman for `vllm-sr serve`, and
-the lab Router already uses ports 8080 and 8898. Here you can check that the
-exported file is valid:
+</details>
 
-```bash
-cd /workspace/generated-config/my-semantic-router
-/opt/workshop-venv/bin/vllm-sr config validate --config config.yaml
-```
+<details>
+<summary><b>Other D3 Lite question types</b></summary>
 
-It should print `Configuration is valid`. If that path does not exist in your
-environment, skip this check.
+| Type | Answers | Example |
+| --- | --- | --- |
+| `noul` | yes / no | Does this need reasoning? |
+| `choice` | one option | Which model should answer? |
+| `score` | a point on a scale | How difficult is this? |
+| `set` | several labels | Which capabilities are needed? |
 
-On your own machine with Docker or Podman and the `vllm-sr` CLI, copy the
-folder and edit only the task-model entries in `config.yaml`:
+Span questions (like PII) need a span model such as Vela.
 
-```text
-provider_model_id
-backend_refs[].endpoint
-```
+</details>
 
-Then run:
+<details>
+<summary><b>Run your exported router</b></summary>
+
+`export_router` writes `config.yaml`, `routing-tests.yaml` and `start.sh` to
+`/workspace/generated-config/my-semantic-router`. On a machine with Docker or
+Podman and the `vllm-sr` CLI, set the two task-model endpoints in
+`config.yaml` (`provider_model_id`, `backend_refs[].endpoint`), then:
 
 ```bash
 ./start.sh
-```
-
-Verify:
-
-```bash
-curl http://127.0.0.1:8080/ready
-curl http://127.0.0.1:8898/v1/models
-```
-
-Send an application request:
-
-```bash
 curl http://127.0.0.1:8898/v1/chat/completions \
   -H 'content-type: application/json' \
-  -d '{
-    "model": "vllm-sr/auto",
-    "messages": [
-      {"role": "user", "content": "Compare two deployment strategies."}
-    ]
-  }'
+  -d '{"model": "vllm-sr/auto", "messages": [{"role": "user", "content": "Compare two deployment strategies."}]}'
 ```
 
-The same configuration can be deployed through Kubernetes after replacing the
-workshop task-model endpoints.
+The lab terminal runs inside the lab container and cannot start a second router.
+
+</details>
+
+**Links:** [vLLM Semantic Router](https://github.com/vllm-project/semantic-router) ·
+[D3 Lite model card](https://huggingface.co/vllm-sr/d3-lite) ·
+[Vela 3 Fast model card](https://huggingface.co/vllm-sr/vela3-fast)
 """
     ),
-]
-
-
-def one_cell_containing(marker: str):
-    matches = [cell for cell in cells if marker in cell.source]
-    if len(matches) != 1:
-        raise RuntimeError(f"{marker!r}: expected one cell, found {len(matches)}")
-    return matches[0]
-
-
-# Define the two reusable HTTP helpers once, then begin Section 1. The visible
-# participant-authored recipe must be active before the prompt is previewed.
-# Keep the terminology walkthrough immediately after that one successful
-# preview.
-section_one = one_cell_containing("## Section 1 — Route an explicit request")
-send_intro = one_cell_containing("### Run the first prompt")
-send_request = one_cell_containing(
-    "tagged_result = preview_route(tagged_security_request)"
-)
-flow_and_helpers = one_cell_containing("### The minimal working vLLM-SR flow")
-helper_code = one_cell_containing("def _selected_route(model):")
-recipe_intro = one_cell_containing("### vLLM-SR recipe")
-recipe_code = one_cell_containing("keyword_recipe = {")
-
-flow_source, helper_source = flow_and_helpers.source.split(
-    "### Define helper functions",
-    1,
-)
-flow_walkthrough = md(flow_source)
-helper_intro = md("### Define helper functions" + helper_source)
-
-section_start = cells.index(section_one)
-section_end = cells.index(recipe_code)
-cells[section_start : section_end + 1] = [
-    helper_intro,
-    helper_code,
-    section_one,
-    recipe_intro,
-    recipe_code,
-    send_intro,
-    send_request,
-    flow_walkthrough,
 ]
 
 
 notebook = nbf.v4.new_notebook(
     cells=cells,
     metadata={
-        "kernelspec": {
-            "display_name": "Python 3",
-            "language": "python",
-            "name": "python3",
-        },
-        "language_info": {
-            "name": "python",
-            "version": "3",
-        },
+        "kernelspec": {"display_name": "Python 3", "language": "python", "name": "python3"},
+        "language_info": {"name": "python", "version": "3"},
     },
 )
 nbf.write(notebook, OUTPUT)
