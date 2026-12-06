@@ -17,6 +17,7 @@ OUTPUT = ROOT / "rules-to-reasoning-with-vllm-sr-local-gpu.ipynb"
 REPLACEMENTS = [
     ("Qwen 8B, served locally with vLLM on an AMD GPU", "Gemma 4 12B GGUF on this machine's AMD GPU"),
     ("| larger model |", "| Qwen3 8B GGUF on this machine's AMD GPU |"),
+    ('src="assets/router-diagram.svg"', 'src="../../assets/router-diagram.svg"'),
 ]
 
 LOCAL_SETUP_MD = r"""

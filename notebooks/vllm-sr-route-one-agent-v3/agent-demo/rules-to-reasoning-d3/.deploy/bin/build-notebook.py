@@ -32,14 +32,14 @@ def code(source: str):
     return nbf.v4.new_code_cell(source.strip())
 
 
-DIAGRAM = r"""
-<div style="max-width:900px;margin:12px auto">
-<svg viewBox="0 0 940 400" role="img" aria-label="The application sends every request to vllm-sr/auto. The Router uses keyword rules and two small CPU models, D3 Lite and Vela, to pick routine-model or reasoning-model." style="width:100%;height:auto;font-family:Inter,Segoe UI,Arial,sans-serif">
+DIAGRAM_SVG = r"""
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 940 400" role="img" aria-label="The application sends every request to vllm-sr/auto. The Router uses keyword rules and two small CPU models, D3 Lite and Vela, to pick routine-model or reasoning-model." style="width:100%;height:auto;font-family:Inter,Segoe UI,Arial,sans-serif">
   <defs>
     <marker id="arrow" markerWidth="10" markerHeight="10" refX="8" refY="5" orient="auto">
       <path d="M0,0 L10,5 L0,10 z" fill="#697386"/>
     </marker>
   </defs>
+  <rect x="0" y="0" width="940" height="400" rx="18" fill="#ffffff"/>
   <rect x="28" y="160" width="180" height="90" rx="16" fill="#f8fafc" stroke="#64748b" stroke-width="2"/>
   <text x="118" y="196" text-anchor="middle" font-size="20" font-weight="700" fill="#172033">Your app</text>
   <text x="118" y="224" text-anchor="middle" font-size="15" fill="#526072">model: vllm-sr/auto</text>
@@ -68,8 +68,12 @@ DIAGRAM = r"""
   <path d="M580 180 C628 180, 635 120, 680 120" fill="none" stroke="#2879bd" stroke-width="3" marker-end="url(#arrow)"/>
   <path d="M580 232 C628 232, 635 290, 680 290" fill="none" stroke="#7749bd" stroke-width="3" marker-end="url(#arrow)"/>
 </svg>
-</div>
 """
+
+# Untrusted notebooks strip inline SVG, so the diagram ships as a file.
+DIAGRAM_FILE = WORKSHOP_ROOT / "assets" / "router-diagram.svg"
+DIAGRAM = '\n\n<img src="assets/router-diagram.svg" alt="The app sends every request to vllm-sr/auto. The router uses keyword rules and two small CPU models, D3 Lite and Vela, to pick routine-model or reasoning-model." width="860">\n'
+
 
 
 cells = [
@@ -622,5 +626,7 @@ notebook = nbf.v4.new_notebook(
         "language_info": {"name": "python", "version": "3"},
     },
 )
+DIAGRAM_FILE.parent.mkdir(exist_ok=True)
+DIAGRAM_FILE.write_text(DIAGRAM_SVG.strip() + "\n")
 nbf.write(notebook, OUTPUT)
 print(f"Wrote {OUTPUT} ({len(cells)} cells)")
