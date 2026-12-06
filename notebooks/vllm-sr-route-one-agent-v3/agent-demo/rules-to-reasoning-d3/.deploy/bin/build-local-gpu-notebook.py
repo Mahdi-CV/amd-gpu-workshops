@@ -15,7 +15,7 @@ SOURCE = WORKSHOP_ROOT / "route-one-agent-across-two-models-v3.ipynb"
 OUTPUT = ROOT / "rules-to-reasoning-with-vllm-sr-local-gpu.ipynb"
 
 REPLACEMENTS = [
-    ("in-house deployment, cleared for private data", "Gemma 4 12B GGUF on this machine's AMD GPU"),
+    ("Qwen 8B, served locally with vLLM on an AMD GPU", "Gemma 4 12B GGUF on this machine's AMD GPU"),
     ("| larger model |", "| Qwen3 8B GGUF on this machine's AMD GPU |"),
 ]
 

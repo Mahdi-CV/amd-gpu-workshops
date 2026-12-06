@@ -55,8 +55,8 @@ DIAGRAM = r"""
 
   <rect x="688" y="64" width="230" height="112" rx="18" fill="#eff8ff" stroke="#2879bd" stroke-width="3"/>
   <text x="803" y="102" text-anchor="middle" font-size="20" font-weight="800" fill="#155b91">routine-model</text>
-  <text x="803" y="130" text-anchor="middle" font-size="14" fill="#4b6477">in-house, cleared for</text>
-  <text x="803" y="150" text-anchor="middle" font-size="14" fill="#4b6477">private data</text>
+  <text x="803" y="130" text-anchor="middle" font-size="14" fill="#4b6477">Qwen 8B, local on</text>
+  <text x="803" y="150" text-anchor="middle" font-size="14" fill="#4b6477">an AMD GPU</text>
 
   <rect x="688" y="234" width="230" height="112" rx="18" fill="#f6f0ff" stroke="#7749bd" stroke-width="3"/>
   <text x="803" y="272" text-anchor="middle" font-size="20" font-weight="800" fill="#583094">reasoning-model</text>
@@ -88,7 +88,7 @@ Your team runs an engineering assistant with two models:
 
 | Model | What it is | Use it for |
 | --- | --- | --- |
-| `routine-model` | in-house deployment, cleared for private data | Private data, quick answers |
+| `routine-model` | Qwen 8B, served locally with vLLM on an AMD GPU | Private data, quick answers |
 | `reasoning-model` | larger model | Diagnosis, comparisons, plans |
 
 The app always asks for one model name, `vllm-sr/auto`. The router decides
