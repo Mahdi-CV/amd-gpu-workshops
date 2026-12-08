@@ -435,6 +435,7 @@ def _route(prompt: str, record: bool = True) -> dict:
         "decision": decision,
         "model": model,
         "signal_values": body.get("signal_values", {}) or {},
+        "signal_errors": body.get("signal_errors", {}) or {},
         "matched_signals": result.get("matched_signals", {}) or {},
         "runner_up": (body.get("decision_ranking") or {}).get("runner_up"),
         "raw": body,
@@ -461,6 +462,8 @@ def preview_route(prompt: str) -> dict:
     print(textwrap.fill(prompt, 88, initial_indent="PROMPT    ", subsequent_indent=" " * 10))
     for i, line in enumerate(_signal_lines(result)):
         print(("SIGNALS   " if i == 0 else " " * 10) + line)
+    for name, error in result["signal_errors"].items():
+        print(f"ERROR     {name}: {error} (counted as no match)")
     beat = f"  (beat {result['runner_up']})" if result["runner_up"] else ""
     print(f"DECISION  {result['decision']}{beat}")
     print(f"MODEL     {result['model']}")
@@ -531,6 +534,8 @@ def run_scorecard(cases: dict) -> int:
         ok = result["model"] == expected
         passed += ok
         got = "" if ok else f"   expected {expected}"
+        if result["signal_errors"]:
+            got += "   signal errors: " + ", ".join(f"{k}={v}" for k, v in result["signal_errors"].items())
         print(f"{'✓' if ok else '✗'} {name:<20} {result['decision'] or '?':<20} → {result['model']}{got}")
     print(f"\n{passed}/{len(cases)} passed")
     return passed

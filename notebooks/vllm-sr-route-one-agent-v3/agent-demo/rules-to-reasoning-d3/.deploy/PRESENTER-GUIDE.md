@@ -66,7 +66,10 @@ cell repeats the fix and is a no-op after the Dashboard edit.
 signal. Vela is a span model: it returns the exact text and label, which
 makes the decision auditable. The `private-data` decision now has two
 triggers (`operator: OR`). Use only fictional data. Vela starts when a recipe
-first uses it (about 10 s on the lab CPU).
+first uses it (about 10 s on the lab CPU). If a preview prints
+`ERROR pii:personal-data: systemone_timeout`, Vela answered too slowly and the
+signal counted as no match, so the request goes to `reasoning-model`. The
+recipe sets `timeout_ms: 60000`; raise it on slow hosts.
 
 **Act 5.** The method is the takeaway: acceptance prompts, score, change one
 thing, score again. Fix 1 changes evidence (the D3 question), fix 2 adds an

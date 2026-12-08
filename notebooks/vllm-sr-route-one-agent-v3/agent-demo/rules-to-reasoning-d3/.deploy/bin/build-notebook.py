@@ -233,6 +233,7 @@ question:
     Does answering this request well require multi-step reasoning,
     comparison of alternatives, diagnosis, or a justified plan?
 predicate: {gte: 0.5}
+timeout_ms: 60000
 ''')
 
 recipe.add_decision('''
@@ -335,7 +336,8 @@ recipe = Recipe.from_router()
 recipe.add_signal("pii", '''
 name: personal-data
 deployment: vela3-fast
-predicate: {gte: 0.5}
+predicate: {gte: 0.5}   # fire when Vela is at least 50% sure
+timeout_ms: 60000       # CPU models can be slow on a busy machine
 ''')
 
 recipe.edit_decision("private-data", '''
