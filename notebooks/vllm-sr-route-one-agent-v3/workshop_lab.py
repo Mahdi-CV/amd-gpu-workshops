@@ -244,6 +244,28 @@ def _resolve_deployments(recipe: dict) -> None:
                 signal["deployment"] = name
 
 
+_CONDITION_KIND = {"keyword": "keywords"}
+
+
+def _used_signals(decisions) -> set:
+    """(signal kind, name) pairs that some decision's rule tree references."""
+    found = set()
+
+    def walk(node):
+        if isinstance(node, dict):
+            if node.get("type") and node.get("name"):
+                found.add((_CONDITION_KIND.get(node["type"], node["type"]), node["name"]))
+            for value in node.values():
+                walk(value)
+        elif isinstance(node, list):
+            for item in node:
+                walk(item)
+
+    for decision in decisions:
+        walk(decision.get("rules", {}))
+    return found
+
+
 def apply_recipe(recipe, quiet: bool = False) -> dict:
     """Validate a recipe, hot-reload it into the Router, and wait until active."""
     recipe = _as_recipe(recipe)
@@ -274,13 +296,18 @@ def apply_recipe(recipe, quiet: bool = False) -> dict:
         raise RuntimeError(f"Recipe rejected:\n{update.text[:2000]}")
 
     expected = {d["name"] for d in recipe["decisions"]}
+    # The Router starts a model only for signals that a decision reads, so wait
+    # only for those; an unused signal would otherwise wait forever.
+    used = _used_signals(recipe["decisions"])
     needed = {
         signal["deployment"]
-        for signals in recipe["signals"].values()
+        for kind, signals in recipe["signals"].items()
         for signal in signals or []
-        if signal.get("deployment")
+        if signal.get("deployment") and (kind, signal.get("name")) in used
     }
-    if recipe["signals"].get("systemone"):
+    if any(kind == "systemone" and not signal.get("deployment")
+           for kind, signals in recipe["signals"].items()
+           for signal in signals or [] if (kind, signal.get("name")) in used):
         needed.add(_decision_deployment(config))
     deadline = time.monotonic() + 600
     while time.monotonic() < deadline:
